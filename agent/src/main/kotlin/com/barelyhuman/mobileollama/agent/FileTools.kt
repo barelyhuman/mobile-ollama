@@ -1,0 +1,158 @@
+package com.barelyhuman.mobileollama.agent
+
+import java.io.File
+
+private const val MAX_FILE_BYTES = 1_000_000L
+
+private fun File.looksBinary(): Boolean = inputStream().use { s ->
+    val buf = ByteArray(4096)
+    val n = s.read(buf)
+    (0 until maxOf(n, 0)).any { buf[it] == 0.toByte() }
+}
+
+fun fileTools(ws: Workspace): List<Tool> =
+    listOf(ReadFile(ws), ListDir(ws), Grep(ws), WriteFile(ws), EditFile(ws))
+
+class ReadFile(private val ws: Workspace) : Tool {
+    override val name = "read_file"
+    override val description = "Read a text file. Returns numbered lines. Use offset/limit for large files."
+    override val readOnly = true
+    override val params = listOf(
+        Param("path", ParamType.STRING, "File path relative to the workspace"),
+        Param("offset", ParamType.INTEGER, "First line to read, 1-based (default 1)", required = false),
+        Param("limit", ParamType.INTEGER, "Max lines to return (default 400)", required = false),
+    )
+
+    override suspend fun execute(args: Args): ToolResult {
+        val file = ws.resolve(args.string("path"))
+        if (!file.exists()) throw ToolException("error: ${args.string("path")} does not exist")
+        if (file.isDirectory) throw ToolException("error: ${args.string("path")} is a directory, use list_dir")
+        if (file.length() > MAX_FILE_BYTES) throw ToolException("error: file is larger than 1 MB; use grep to find the part you need")
+        if (file.looksBinary()) throw ToolException("error: ${args.string("path")} looks like a binary file")
+        val offset = (args.intOrNull("offset") ?: 1).coerceAtLeast(1)
+        val limit = (args.intOrNull("limit") ?: 400).coerceIn(1, 2000)
+        val lines = file.readLines()
+        ws.markRead(file)
+        if (lines.isEmpty()) return ToolResult("(empty file)")
+        if (offset > lines.size) throw ToolException("error: offset $offset is past the end of the file (${lines.size} lines)")
+        val slice = lines.drop(offset - 1).take(limit)
+        val body = slice.mapIndexed { i, l -> "${(offset + i).toString().padStart(6)}\t$l" }.joinToString("\n")
+        val last = offset + slice.size - 1
+        val more = if (last < lines.size) "\n[showing lines $offset-$last of ${lines.size}; use offset=${last + 1} to continue]" else ""
+        return ToolResult(body + more)
+    }
+}
+
+class ListDir(private val ws: Workspace) : Tool {
+    override val name = "list_dir"
+    override val description = "List the entries of a directory. Directories end with '/'."
+    override val readOnly = true
+    override val params = listOf(Param("path", ParamType.STRING, "Directory path (use . for the workspace root)", required = false))
+
+    override suspend fun execute(args: Args): ToolResult {
+        val raw = args.stringOrNull("path") ?: "."
+        val dir = ws.resolve(raw)
+        if (!dir.exists()) throw ToolException("error: $raw does not exist")
+        if (!dir.isDirectory) throw ToolException("error: $raw is a file, use read_file")
+        val entries = dir.listFiles().orEmpty()
+            .sortedWith(compareBy({ !it.isDirectory }, { it.name }))
+            .map { if (it.isDirectory) it.name + "/" else it.name }
+        if (entries.isEmpty()) return ToolResult("(empty directory)")
+        val shown = entries.take(200)
+        return ToolResult(shown.joinToString("\n") + if (entries.size > shown.size) "\n[${entries.size - shown.size} more entries not shown]" else "")
+    }
+}
+
+class Grep(private val ws: Workspace) : Tool {
+    override val name = "grep"
+    override val description = "Search file contents with a regular expression. Returns path:line: text."
+    override val readOnly = true
+    override val params = listOf(
+        Param("pattern", ParamType.STRING, "Regular expression to search for"),
+        Param("path", ParamType.STRING, "Directory or file to search (default: workspace root)", required = false),
+        Param("glob", ParamType.STRING, "Only search file names matching this glob, e.g. *.kt", required = false),
+    )
+
+    override suspend fun execute(args: Args): ToolResult {
+        val regex = runCatching { Regex(args.string("pattern")) }
+            .getOrElse { throw ToolException("error: invalid regex: ${it.message?.lineSequence()?.first()}") }
+        val start = ws.resolve(args.stringOrNull("path") ?: ".")
+        if (!start.exists()) throw ToolException("error: ${args.stringOrNull("path")} does not exist")
+        val glob = args.stringOrNull("glob")?.let(::globToRegex)
+        val hits = mutableListOf<String>()
+        var truncated = false
+        val files = if (start.isFile) sequenceOf(start) else start.walkTopDown()
+            .onEnter { !it.name.startsWith(".") || it == start }
+            .filter { it.isFile }
+        for (f in files) {
+            if (glob != null && !glob.matches(f.name)) continue
+            if (f.length() > MAX_FILE_BYTES || f.looksBinary()) continue
+            f.useLines { lines ->
+                lines.forEachIndexed { i, line ->
+                    if (hits.size >= 100) { truncated = true; return@forEachIndexed }
+                    if (regex.containsMatchIn(line)) hits += "${ws.relative(f)}:${i + 1}: ${line.trim().take(200)}"
+                }
+            }
+            if (truncated) break
+        }
+        if (hits.isEmpty()) return ToolResult("no matches")
+        return ToolResult(hits.joinToString("\n") + if (truncated) "\n[stopped at 100 matches; narrow the pattern or path]" else "")
+    }
+
+    private fun globToRegex(glob: String): Regex =
+        Regex(glob.map { when (it) { '*' -> ".*"; '?' -> "."; else -> Regex.escape(it.toString()) } }.joinToString(""))
+}
+
+class WriteFile(private val ws: Workspace) : Tool {
+    override val name = "write_file"
+    override val description = "Create a file or fully replace one. An existing file must be read with read_file first."
+    override val readOnly = false
+    override val params = listOf(
+        Param("path", ParamType.STRING, "File path relative to the workspace"),
+        Param("content", ParamType.STRING, "Complete new file content"),
+    )
+
+    override suspend fun execute(args: Args): ToolResult {
+        val file = ws.resolve(args.string("path"))
+        if (file.isDirectory) throw ToolException("error: ${args.string("path")} is a directory")
+        if (file.exists() && !ws.wasRead(file)) {
+            throw ToolException("error: ${args.string("path")} already exists. Read it with read_file first, or use edit_file for a small change")
+        }
+        file.parentFile?.mkdirs()
+        val content = args.string("content")
+        file.writeText(content)
+        ws.markRead(file)
+        return ToolResult("wrote ${content.toByteArray().size} bytes to ${ws.relative(file)}")
+    }
+}
+
+class EditFile(private val ws: Workspace) : Tool {
+    override val name = "edit_file"
+    override val description = "Replace exact text in a file. old_string must match exactly once unless replace_all is true. Read the file first."
+    override val readOnly = false
+    override val params = listOf(
+        Param("path", ParamType.STRING, "File path relative to the workspace"),
+        Param("old_string", ParamType.STRING, "Exact text to replace, including whitespace"),
+        Param("new_string", ParamType.STRING, "Replacement text"),
+        Param("replace_all", ParamType.BOOLEAN, "Replace every occurrence (default false)", required = false),
+    )
+
+    override suspend fun execute(args: Args): ToolResult {
+        val file = ws.resolve(args.string("path"))
+        if (!file.isFile) throw ToolException("error: ${args.string("path")} does not exist")
+        if (!ws.wasRead(file)) throw ToolException("error: read ${args.string("path")} with read_file before editing it")
+        val old = args.string("old_string")
+        val new = args.string("new_string")
+        if (old.isEmpty()) throw ToolException("error: old_string is empty. To create a file use write_file")
+        if (old == new) throw ToolException("error: old_string and new_string are identical")
+        val text = file.readText()
+        val count = Regex(Regex.escape(old)).findAll(text).count()
+        if (count == 0) throw ToolException("error: old_string not found in ${args.string("path")}. Re-read the file; whitespace must match exactly")
+        if (count > 1 && !args.boolean("replace_all")) {
+            throw ToolException("error: old_string appears $count times. Include more surrounding text to make it unique, or set replace_all=true")
+        }
+        file.writeText(if (args.boolean("replace_all")) text.replace(old, new) else text.replaceFirst(old, new))
+        val preview = (old.lines().map { "- $it" } + new.lines().map { "+ $it" }).take(20).joinToString("\n")
+        return ToolResult("edited ${ws.relative(file)} ($count replacement${if (count == 1) "" else "s"})\n$preview")
+    }
+}

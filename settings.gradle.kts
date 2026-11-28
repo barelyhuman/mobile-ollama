@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "mobile-ollama"
-include(":app")
+include(":app", ":agent")
