@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Self-hosted Ollama servers on a LAN or tailnet are usually plain HTTP, and their
+     hosts are only known at runtime, so cleartext is allowed. The app itself refuses
+     to send an API key over http:// (see Backend.requiresHttps). -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
