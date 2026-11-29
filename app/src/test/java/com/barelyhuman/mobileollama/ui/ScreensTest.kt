@@ -376,5 +376,35 @@ class ScreensTest {
         rule.onNodeWithText("Share log").performClick()
         assertEquals(listOf("shareLog"), rec.calls)
     }
+
+    @Test @org.robolectric.annotation.Config(sdk = [34], qualifiers = "w411dp-h640dp-xxhdpi")
+    fun `the delete machine dialog stacks three equal full-width buttons that all fit on a short screen`() {
+        rule.setContent { MobileOllamaTheme { SettingsScreen(UiState(apiKey = "k", environments = listOf(doMachine)), Recorder()) } }
+        rule.onNodeWithText("Delete").performClick() // the link on the machine's row
+        val labels = listOf("Delete machine", "Only remove from this app", "Keep it")
+        labels.forEach { rule.onNodeWithText(it).assertIsDisplayed() } // none is clipped off the dialog
+        val bounds = labels.map { rule.onNodeWithText(it).fetchSemanticsNode().boundsInRoot }
+        assertEquals("same left edge", 1, bounds.map { it.left }.distinct().size)
+        assertEquals("same right edge (full width)", 1, bounds.map { it.right }.distinct().size)
+        assertTrue("stacked top to bottom in order", bounds[0].top < bounds[1].top && bounds[1].top < bounds[2].top)
+        assertTrue("with no overlap", bounds[0].bottom <= bounds[1].top && bounds[1].bottom <= bounds[2].top)
+    }
+
+    @Test fun `keeping the machine closes the dialog without doing anything`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { SettingsScreen(UiState(apiKey = "k", environments = listOf(doMachine)), rec) } }
+        rule.onNodeWithText("Delete").performClick()
+        rule.onNodeWithText("Keep it").performClick()
+        rule.onNodeWithText("Delete this machine?").assertDoesNotExist()
+        assertTrue(rec.calls.isEmpty())
+    }
+
+    @Test fun `only removing from the app asks for the plain removal, not the delete`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { SettingsScreen(UiState(apiKey = "k", environments = listOf(doMachine)), rec) } }
+        rule.onNodeWithText("Delete").performClick()
+        rule.onNodeWithText("Only remove from this app").performClick()
+        assertEquals(listOf("remove:do1"), rec.calls)
+    }
 }
 

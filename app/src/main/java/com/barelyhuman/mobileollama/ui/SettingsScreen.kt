@@ -4,6 +4,12 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.window.Dialog
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,7 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
@@ -229,22 +234,33 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
     }
 
     confirmDelete?.let { env ->
-        AlertDialog(
-            onDismissRequest = { confirmDelete = null },
-            title = { Text("Delete this machine?") },
-            text = {
-                Text(
-                    "\"${env.name}\" will be deleted at DigitalOcean along with everything on it, and its charges stop. This cannot be undone.",
-                    fontSize = 14.sp, lineHeight = 21.sp,
-                )
-            },
-            confirmButton = { TextButton(onClick = { actions.deleteMachine(env.id); confirmDelete = null }) { Text("Delete machine") } },
-            dismissButton = {
-                Column {
-                    TextButton(onClick = { confirmDelete = null }) { Text("Keep it") }
-                    TextButton(onClick = { actions.removeEnvironment(env.id); confirmDelete = null }) { Text("Only remove from this app") }
+        // A dialog of our own: the standard one lays out a single row of buttons and mangles a stack of three.
+        Dialog(onDismissRequest = { confirmDelete = null }) {
+            Surface(
+                shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            ) {
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Delete this machine?", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "\"${env.name}\" will be deleted at DigitalOcean along with everything on it, and its charges stop. This cannot be undone.",
+                        fontSize = 14.sp, lineHeight = 21.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Button(
+                        onClick = { actions.deleteMachine(env.id); confirmDelete = null },
+                        shape = Rounded, modifier = Modifier.fillMaxWidth().height(48.dp),
+                    ) { Text("Delete machine") }
+                    OutlinedButton(
+                        onClick = { actions.removeEnvironment(env.id); confirmDelete = null },
+                        shape = Rounded, modifier = Modifier.fillMaxWidth().height(48.dp),
+                    ) { Text("Only remove from this app") }
+                    TextButton(
+                        onClick = { confirmDelete = null },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                    ) { Text("Keep it") }
                 }
-            },
-        )
+            }
+        }
     }
 }
