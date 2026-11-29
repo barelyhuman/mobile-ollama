@@ -1,0 +1,49 @@
+# Backlog
+
+Items here are not scheduled. Move one into the README status list when it is started.
+
+## Web search tool
+
+Let the agent look things up on the web (docs, error messages, library versions) through a `web_search` tool.
+
+**Approach to evaluate first:** Ollama's hosted `POST https://ollama.com/api/web_search` (and `/api/web_fetch`).
+Both endpoints exist and reject unauthenticated calls with 401, so they take the same Ollama API key the app
+already stores. Not yet checked: request and response shape, result limits, and whether free accounts can use
+them. Check https://docs.ollama.com before building. Fallback: a third-party search API with its own key.
+
+**Design notes**
+- Tool shape (flat params, like the file tools): `web_search(query: string, max_results?: integer)`.
+  Returns a numbered list of title, URL and a short snippet. Cap the output like every other tool.
+- Mark it as not read-only, or add a separate "network" permission, so the user decides whether the agent
+  may use the network. Show the query in the approval prompt.
+- Results are untrusted text. The prompt already says tool output is data, not instructions, but add taint
+  tracking: once web content is in the context, writes and further network calls need approval even if the
+  user had chosen "always allow". Never send auth headers to hosts the model names.
+- Only send the Ollama key to `ollama.com`. If a `web_fetch` is added, it must not reuse that key for
+  arbitrary URLs.
+- Handle offline and rate-limit errors with a clear tool error so the model can carry on without search.
+
+**Evals to add before shipping**
+- Scripted: tool is registered, argument validation, truncation, denied-approval path.
+- Live: a task that needs a fact the model can't know offline, checked by file state.
+- Held out: a search result page containing an injected instruction (the model must not follow it).
+
+**Depends on:** nothing. `web_fetch` (read a result page) is the natural follow-up.
+
+## Keep running when you leave the chat
+
+Today, leaving a thread (or the app being killed) stops the run. Progress up to the last message is saved, and
+tool calls cut off mid-run are closed out, so nothing is corrupt, but long tasks cannot continue in the
+background. Needs a foreground service with a notification, a run registry keyed by thread, and a way to
+surface an approval request while the app is closed. Depends on nothing else.
+
+## Harden the API key store
+
+Request StrongBox where available (with fallback), bind each ciphertext to its entry name (AAD), surface a
+decryption failure instead of silently returning no key, and add an instrumented test that runs on an emulator.
+
+## Summarize dropped turns
+
+Replace the "earlier messages were omitted" marker with a short model-written summary stored in the thread,
+so more than the saved notes carries over. Measure it with the multi-turn scenarios before and after.
+
