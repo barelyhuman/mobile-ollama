@@ -78,15 +78,17 @@ class Grep(private val ws: Workspace) : Tool {
             .getOrElse { throw ToolException("error: invalid regex: ${it.message?.lineSequence()?.first()}") }
         val start = ws.resolve(args.stringOrNull("path") ?: ".")
         if (!start.exists()) throw ToolException("error: ${args.stringOrNull("path")} does not exist")
-        val glob = args.stringOrNull("glob")?.let(::globToRegex)
+        val glob = args.stringOrNull("glob")?.takeIf { it.isNotBlank() }?.let { Glob(it) }
         val hits = mutableListOf<String>()
         var truncated = false
+        var searched = 0
         val files = if (start.isFile) sequenceOf(start) else start.walkTopDown()
             .onEnter { !it.name.startsWith(".") || it == start }
             .filter { it.isFile }
         for (f in files) {
-            if (glob != null && !glob.matches(f.name)) continue
+            if (glob != null && !glob.matches(ws.relative(f), f.name)) continue
             if (f.length() > MAX_FILE_BYTES || f.looksBinary()) continue
+            searched++
             f.useLines { lines ->
                 lines.forEachIndexed { i, line ->
                     if (hits.size >= 100) { truncated = true; return@forEachIndexed }
@@ -95,12 +97,29 @@ class Grep(private val ws: Workspace) : Tool {
             }
             if (truncated) break
         }
-        if (hits.isEmpty()) return ToolResult("no matches")
+        if (searched == 0) return ToolResult("no matches: no files were searched. Check the path and glob (try without a glob)")
+        if (hits.isEmpty()) return ToolResult("no matches (searched $searched file${if (searched == 1) "" else "s"})")
         return ToolResult(hits.joinToString("\n") + if (truncated) "\n[stopped at 100 matches; narrow the pattern or path]" else "")
     }
+}
 
-    private fun globToRegex(glob: String): Regex =
-        Regex(glob.map { when (it) { '*' -> ".*"; '?' -> "."; else -> Regex.escape(it.toString()) } }.joinToString(""))
+/** `*.kt` matches a file name at any depth; a glob containing `/` (like `src/**/*.kt`) matches the relative path. */
+internal class Glob(glob: String) {
+    private val onPath = glob.contains('/')
+    private val regex: Regex = Regex(buildString {
+        var i = 0
+        while (i < glob.length) {
+            when {
+                glob.startsWith("**/", i) -> { append("(?:.*/)?"); i += 3 }
+                glob.startsWith("**", i) -> { append(".*"); i += 2 }
+                glob[i] == '*' -> { append("[^/]*"); i++ }
+                glob[i] == '?' -> { append("[^/]"); i++ }
+                else -> { append(Regex.escape(glob[i].toString())); i++ }
+            }
+        }
+    })
+
+    fun matches(relativePath: String, name: String): Boolean = regex.matches(if (onPath) relativePath else name)
 }
 
 class WriteFile(private val ws: Workspace) : Tool {
@@ -149,7 +168,15 @@ class EditFile(private val ws: Workspace) : Tool {
         val count = Regex(Regex.escape(old)).findAll(text).count()
         if (count == 0) throw ToolException("error: old_string not found in ${args.string("path")}. Re-read the file; whitespace must match exactly")
         if (count > 1 && !args.boolean("replace_all")) {
-            throw ToolException("error: old_string appears $count times. Include more surrounding text to make it unique, or set replace_all=true")
+            val lines = text.lines()
+            val where = Regex(Regex.escape(old)).findAll(text).take(5).joinToString("\n") { m ->
+                val line = text.substring(0, m.range.first).count { it == '\n' }
+                "[line ${line + 1}]\n" + (maxOf(0, line - 2)..line).joinToString("\n") { "  ${lines[it]}" }
+            }
+            throw ToolException(
+                "error: old_string appears $count times, so it is ambiguous. Include more of the surrounding text so it matches only " +
+                    "the one you want (or set replace_all=true to change all). Matches:\n$where",
+            )
         }
         file.writeText(if (args.boolean("replace_all")) text.replace(old, new) else text.replaceFirst(old, new))
         val preview = (old.lines().map { "- $it" } + new.lines().map { "+ $it" }).take(20).joinToString("\n")

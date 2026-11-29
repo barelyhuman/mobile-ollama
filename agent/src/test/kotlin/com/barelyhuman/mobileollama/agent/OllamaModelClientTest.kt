@@ -95,4 +95,31 @@ class OllamaModelClientTest {
         assertEquals(listOf("glm-5.2", "hy4"), client().listModels().map { it.name })
         assertEquals("/api/tags", server.takeRequest().path)
     }
+
+    private fun fast() = OllamaModelClient(server.url("/").toString(), "m", null, ModelOptions(), maxRetries = 2, retryDelayMs = 1)
+    private val okBody = """{"message":{"role":"assistant","content":"ok"},"done":true}""" + "\n"
+
+    @Test fun `transient server errors are retried`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(500).setBody("""{"error":"Internal Server Error"}"""))
+        server.enqueue(MockResponse().setResponseCode(503))
+        server.enqueue(MockResponse().setBody(okBody))
+        assertEquals("ok", fast().chat(listOf(Message.user("x")), emptyList()).message.content)
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test fun `gives up after max retries and reports the last error`() = runTest {
+        repeat(3) { server.enqueue(MockResponse().setResponseCode(500).setBody("""{"error":"boom"}""")) }
+        try { fast().chat(listOf(Message.user("x")), emptyList()); fail() } catch (e: OllamaException) {
+            assertEquals(500, e.status)
+        }
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test fun `client errors are not retried`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"Unauthorized"}"""))
+        try { fast().chat(listOf(Message.user("x")), emptyList()); fail() } catch (e: OllamaException) {
+            assertEquals(401, e.status)
+        }
+        assertEquals(1, server.requestCount)
+    }
 }

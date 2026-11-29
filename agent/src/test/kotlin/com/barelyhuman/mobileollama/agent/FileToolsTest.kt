@@ -105,7 +105,32 @@ class FileToolsTest {
         file(".git/config", "fun foo")
         assertEquals("src/a.kt:1: fun foo() {}", run("grep", "pattern" to "foo", "glob" to "*.kt").output)
         assertEquals("src/a.kt:1: fun foo() {}\nsrc/b.txt:1: fun foo".lines().sorted(), run("grep", "pattern" to "foo").output.lines().sorted())
-        assertEquals("no matches", run("grep", "pattern" to "zzz").output)
+        assertEquals("no matches (searched 2 files)", run("grep", "pattern" to "zzz").output)
         assertTrue(run("grep", "pattern" to "(").output.contains("invalid regex"))
+    }
+
+    @Test fun `grep globs follow shell conventions`() = runTest {
+        file("a.py", "target"); file("src/b.py", "target"); file("src/deep/c.py", "target"); file("src/d.kt", "target")
+        suspend fun hits(glob: String) = run("grep", "pattern" to "target", "glob" to glob).output.lines().map { it.substringBefore(":") }.sorted()
+        assertEquals(listOf("a.py", "src/b.py", "src/d.kt", "src/deep/c.py"), hits("**/*"))
+        assertEquals(listOf("a.py", "src/b.py", "src/deep/c.py"), hits("**/*.py"))
+        assertEquals(listOf("a.py", "src/b.py", "src/deep/c.py"), hits("*.py"))
+        assertEquals(listOf("src/b.py", "src/deep/c.py"), hits("src/**/*.py"))
+        assertEquals(listOf("src/b.py"), hits("src/*.py"))
+    }
+
+    @Test fun `grep says when no files were searched`() = runTest {
+        file("a.py", "x")
+        val r = run("grep", "pattern" to "x", "glob" to "*.rs")
+        assertTrue(r.output, r.output.startsWith("no matches: no files were searched"))
+    }
+
+    @Test fun `ambiguous edit error shows each match with its context`() = runTest {
+        file("n.py", "class A:\n    def name(self):\n        return 1\n\n\nclass B:\n    def name(self):\n        return 1\n")
+        run("read_file", "path" to "n.py")
+        val r = run("edit_file", "path" to "n.py", "old_string" to "return 1", "new_string" to "return 2")
+        assertTrue(r.isError)
+        assertTrue(r.output, r.output.contains("[line 3]") && r.output.contains("  class A:"))
+        assertTrue(r.output, r.output.contains("[line 8]") && r.output.contains("  class B:"))
     }
 }

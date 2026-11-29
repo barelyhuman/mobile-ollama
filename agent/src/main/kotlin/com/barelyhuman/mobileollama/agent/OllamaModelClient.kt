@@ -1,6 +1,9 @@
 package com.barelyhuman.mobileollama.agent
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
@@ -12,6 +15,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import okhttp3.Call
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -21,6 +25,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.coroutineContext
 
 class OllamaException(message: String, val status: Int? = null) : IOException(message)
@@ -57,6 +62,9 @@ class OllamaModelClient(
     private val apiKey: String? = null,
     private val options: ModelOptions = ModelOptions(),
     private val http: OkHttpClient = defaultHttpClient,
+    /** Retries for transient failures before any output has streamed (5xx, 429, connect errors). */
+    private val maxRetries: Int = 3,
+    private val retryDelayMs: Long = 1_000,
 ) : ModelClient {
     private val baseUrl: HttpUrl = baseUrl.trimEnd('/').toHttpUrl()
 
@@ -73,15 +81,16 @@ class OllamaModelClient(
                     options.seed?.let { put("seed", it) }
                 }
             }
-            val call = http.newCall(request("api/chat").post(body.toString().toRequestBody(jsonMediaType)).build())
+            val payload = body.toString().toRequestBody(jsonMediaType)
+            val current = AtomicReference<Call?>()
             // Reads block on the socket; cancelling the call is what makes coroutine cancellation prompt.
-            val onCancel = coroutineContext.job.invokeOnCompletion { call.cancel() }
+            val onCancel = coroutineContext.job.invokeOnCompletion { current.get()?.cancel() }
             try {
                 val content = StringBuilder()
                 val calls = mutableListOf<ToolCall>()
                 var prompt: Int? = null
                 var completion: Int? = null
-                ok(call.execute()).use { resp ->
+                connect(current) { http.newCall(request("api/chat").post(payload).build()) }.use { resp ->
                     val source = resp.body!!.source()
                     while (true) {
                         val line = source.readUtf8Line() ?: break
@@ -102,9 +111,25 @@ class OllamaModelClient(
                 ModelReply(Message.assistant(content.toString(), calls.ifEmpty { null }), prompt, completion)
             } finally {
                 onCancel.dispose()
-                call.cancel()
+                current.get()?.cancel()
             }
         }
+
+    /** Opens the response, retrying transient failures. Never retries once a response has started streaming. */
+    private suspend fun connect(current: AtomicReference<Call?>, newCall: () -> Call): Response {
+        var attempt = 0
+        while (true) {
+            val call = newCall().also { current.set(it) }
+            try {
+                return ok(call.execute())
+            } catch (e: IOException) {
+                val transient = if (e is OllamaException) e.status in RETRYABLE_STATUS else true
+                if (!currentCoroutineContext().isActive || !transient || attempt >= maxRetries) throw e
+            }
+            attempt++
+            delay(retryDelayMs * attempt)
+        }
+    }
 
     suspend fun listModels(): List<ModelInfo> = withContext(Dispatchers.IO) {
         ok(http.newCall(request("api/tags").get().build()).execute()).use { resp ->
@@ -129,6 +154,7 @@ class OllamaModelClient(
 
     companion object {
         private val jsonMediaType = "application/json".toMediaType()
+        private val RETRYABLE_STATUS = setOf(429, 500, 502, 503, 504)
 
         // Generous read timeout: large models can take a while before the first token.
         val defaultHttpClient: OkHttpClient = OkHttpClient.Builder()
