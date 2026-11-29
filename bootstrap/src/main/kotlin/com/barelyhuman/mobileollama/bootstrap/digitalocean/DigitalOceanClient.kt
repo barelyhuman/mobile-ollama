@@ -42,11 +42,19 @@ interface DigitalOceanApi {
     suspend fun droplet(id: Long): DoDroplet
     /** Deleting something that is already gone counts as success. */
     suspend fun deleteDroplet(id: Long)
+
+    /**
+     * Read permissions the token lacks that creating a droplet depends on, as short names like "image read".
+     * Checked without creating anything, so a bad token is caught before the person waits or pays.
+     */
+    suspend fun missingPermissions(): List<String> = emptyList()
 }
 
 /**
- * DigitalOcean API v2. A personal access token with these scopes is enough, which is worth telling people so
- * they do not hand over a full-access token: droplet:create, droplet:read, droplet:delete, regions:read, sizes:read.
+ * DigitalOcean API v2. A custom-scoped token works, which is worth telling people so they do not hand over a
+ * full-access token. Per DigitalOcean's scope docs, creating a droplet needs droplet:create plus read access to
+ * everything it touches: droplet, regions, sizes, actions, image, snapshot and vpc. Deleting needs droplet:delete.
+ * (The OpenAPI spec lists only droplet:create for that endpoint; the scope docs are what is enforced.)
  */
 class DigitalOceanClient(
     private val token: String,
@@ -86,6 +94,15 @@ class DigitalOceanClient(
         }
     }
 
+    override suspend fun missingPermissions(): List<String> {
+        // regions and sizes are proven by the calls that load the choices, so check the others.
+        val checks = listOf("droplet" to "v2/droplets?per_page=1", "actions" to "v2/actions?per_page=1", "image" to "v2/images?per_page=1",
+            "snapshot" to "v2/snapshots?per_page=1", "vpc" to "v2/vpcs?per_page=1")
+        return checks.mapNotNull { (scope, path) ->
+            try { call("GET", path); null } catch (e: DigitalOceanException) { if (e.status == 403) "$scope read" else throw e }
+        }
+    }
+
     private suspend fun call(method: String, path: String, json: String? = null): String = withContext(Dispatchers.IO) {
         val url = base.resolve("/$path") ?: throw DigitalOceanException("bad address")
         val request = Request.Builder().url(url).header("Authorization", "Bearer $token")
@@ -105,7 +122,7 @@ class DigitalOceanClient(
         val detail = runCatching { AgentJson.decodeFromString<ErrorBody>(body).message }.getOrNull()?.takeIf { it.isNotBlank() }
         return when (status) {
             401 -> "DigitalOcean did not accept that token. Check that it is current and copied completely."
-            403 -> "That token is not allowed to do this${detail?.let { " ($it)" } ?: ""}. It needs the permissions: droplet create, read and delete, regions read, sizes read."
+            403 -> "That token is not allowed to do this${detail?.let { " ($it)" } ?: ""}. It needs: droplet create, read and delete, plus read for regions, sizes, actions, images, snapshots and VPCs."
             404 -> detail ?: "DigitalOcean could not find that."
             422 -> detail ?: "DigitalOcean could not create that."
             429 -> "DigitalOcean is limiting requests. Wait a minute and try again."

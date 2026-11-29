@@ -1,7 +1,9 @@
 package com.barelyhuman.mobileollama.bootstrap.digitalocean
 
 import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -73,7 +75,7 @@ class DigitalOceanClientTest {
     @Test fun `errors are explained in plain language`() {
         assertTrue(failure(401, """{"id":"unauthorized","message":"Unable to authenticate you"}""") { api.regions() }.message!!.contains("did not accept that token"))
         val forbidden = failure(403, """{"id":"forbidden","message":"You are not authorized to perform this operation"}""") { api.droplet(1) }
-        assertTrue(forbidden.message!!, forbidden.message!!.contains("not allowed") && forbidden.message!!.contains("droplet create, read and delete"))
+        assertTrue(forbidden.message!!, forbidden.message!!.contains("not allowed") && forbidden.message!!.contains("droplet create, read and delete") && forbidden.message!!.contains("snapshots and VPCs"))
         assertEquals(403, forbidden.status)
         assertEquals("You have reached the limit on the number of Droplets", failure(422, """{"id":"unprocessable_entity","message":"You have reached the limit on the number of Droplets"}""") { api.createDroplet("a", "r", "s", "i", "u") }.message)
         assertTrue(failure(429, "{}") { api.sizes() }.message!!.contains("limiting requests"))
@@ -108,4 +110,41 @@ class DigitalOceanClientTest {
         assertEquals(listOf("s-1vcpu-2gb-amd"), suggestedSizes(all, "sfo3").map { it.slug })
         assertTrue(suggestedSizes(all, "nowhere").isEmpty())
     }
+
+    private fun answering(forbidden: Set<String>, other: Map<String, Int> = emptyMap()) {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path!!.substringBefore('?')
+                other[path]?.let { return MockResponse().setResponseCode(it).setBody("{}") }
+                return if (path in forbidden) MockResponse().setResponseCode(403).setBody("""{"id":"forbidden","message":"You are not authorized to perform this operation"}""")
+                else MockResponse().setBody("{}")
+            }
+        }
+    }
+
+    @Test fun `a token with every read permission passes the check`() = runBlocking {
+        answering(emptySet())
+        assertTrue(api.missingPermissions().isEmpty())
+    }
+
+    @Test fun `missing permissions are named so they can be added before anything is created`() = runBlocking {
+        answering(setOf("/v2/images", "/v2/vpcs", "/v2/actions"))
+        assertEquals(listOf("actions read", "image read", "vpc read"), api.missingPermissions())
+    }
+
+    @Test fun `the check reads only and never creates anything`() = runBlocking {
+        answering(emptySet())
+        api.missingPermissions()
+        val methods = generateSequence { server.takeRequest(10, java.util.concurrent.TimeUnit.MILLISECONDS) }.map { it.method }.toList()
+        assertEquals(5, methods.size)
+        assertTrue(methods.all { it == "GET" })
+    }
+
+    @Test fun `a rejected token during the check is an error, not a missing permission`() {
+        answering(emptySet(), other = mapOf("/v2/images" to 401))
+        try { runBlocking { api.missingPermissions() }; fail() } catch (e: DigitalOceanException) {
+            assertEquals(401, e.status)
+        }
+    }
 }
+

@@ -77,7 +77,7 @@ fun DigitalOceanSetupScreen(state: UiState, actions: AppActions) {
             } else if (!d.connected) {
                 item {
                     Text(
-                        "Create an API token in the DigitalOcean control panel (API, Generate New Token) with custom scopes: droplet create, read and delete, regions read, sizes read. Nothing else is needed.",
+                        "Create an API token in the DigitalOcean control panel (API, Generate New Token) with custom scopes: droplet create, read and delete, plus read for regions, sizes, actions, images, snapshots and VPCs. DigitalOcean needs those reads to create a droplet. Nothing else is needed. The app checks the token before it creates anything.",
                         fontSize = 13.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }

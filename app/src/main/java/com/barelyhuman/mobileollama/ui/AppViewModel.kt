@@ -426,6 +426,18 @@ class AppViewModel(
                 val api = deps.digitalOcean(token)
                 val regions = api.regions().filter { it.available }.sortedBy { it.name }
                 val sizes = api.sizes()
+                val missing = api.missingPermissions()
+                if (missing.isNotEmpty()) {
+                    _state.update {
+                        it.copy(digitalOcean = it.digitalOcean.copy(
+                            loading = false, connected = false,
+                            error = "This token cannot create machines yet. It is missing: ${missing.joinToString(", ")}. " +
+                                "In DigitalOcean (API, then your token) add those permissions, or make a new token with all of: droplet create, read and delete, " +
+                                "and read for regions, sizes, actions, images, snapshots and VPCs.",
+                        ))
+                    }
+                    return@launch
+                }
                 if (save) deps.secrets.put(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET, token)
                 _state.update { it.copy(digitalOcean = it.digitalOcean.copy(loading = false, connected = true, hasSavedToken = true, regions = regions, sizes = sizes)) }
             } catch (e: CancellationException) {

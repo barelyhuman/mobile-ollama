@@ -262,6 +262,7 @@ class ScreensTest {
         val rec = Recorder()
         rule.setContent { MobileOllamaTheme { DigitalOceanSetupScreen(UiState(screen = Screen.DigitalOceanSetup), rec) } }
         rule.onNodeWithText("droplet create, read and delete", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("snapshots and VPCs", substring = true).assertIsDisplayed()
         rule.onNode(hasSetTextAction() and hasText("DigitalOcean API token")).performTextReplacement("dop_v1_abc")
         rule.onNodeWithText("dop_v1_abc").assertDoesNotExist() // masked
         rule.onNodeWithText("Connect").performClick()

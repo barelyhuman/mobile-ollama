@@ -570,6 +570,34 @@ class AppViewModelTest {
         assertNull(secrets.get(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET))
     }
 
+    @Test fun `a token missing permissions is explained before anything is created and is not saved`() = runTest {
+        digitalOcean.missing = listOf("image read", "vpc read")
+        val vm = newVm()
+        vm.openDigitalOcean()
+        vm.connectDigitalOcean(doToken)
+        awaitUntil("explained") { vm.state.value.digitalOcean.error != null }
+        val d = vm.state.value.digitalOcean
+        assertFalse(d.connected)
+        assertTrue(d.error!!, d.error!!.contains("image read, vpc read") && d.error!!.contains("snapshots and VPCs"))
+        assertNull(secrets.get(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET))
+        assertNull("nothing was created", digitalOcean.created)
+        // fixing the token and trying again works
+        digitalOcean.missing = emptyList()
+        vm.connectDigitalOcean(doToken)
+        awaitUntil("connected") { vm.state.value.digitalOcean.connected }
+        assertEquals(doToken, secrets.get(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET))
+    }
+
+    @Test fun `a saved token that lost permissions is caught when the screen opens`() = runTest {
+        secrets.put(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET, doToken)
+        digitalOcean.missing = listOf("image read")
+        val vm = newVm()
+        vm.openDigitalOcean()
+        awaitUntil("explained") { vm.state.value.digitalOcean.error != null }
+        assertFalse(vm.state.value.digitalOcean.connected)
+        assertTrue(vm.state.value.digitalOcean.hasSavedToken) // so "Forget the saved token" is offered
+    }
+
     @Test fun `a saved token is used straight away and can be forgotten`() = runTest {
         secrets.put(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET, doToken)
         val vm = newVm()
@@ -695,6 +723,7 @@ class AppViewModelTest {
 
 private class FakeDigitalOcean : DigitalOceanApi {
     var listError: DigitalOceanException? = null
+    var missing: List<String> = emptyList()
     var deleteError: Exception? = null
     var created: List<String>? = null
     val deleted = mutableListOf<Long>()
@@ -705,6 +734,7 @@ private class FakeDigitalOcean : DigitalOceanApi {
         listError?.let { throw it }
         return listOf(DoRegion("sfo3", "San Francisco 3", true), DoRegion("nyc3", "New York 3", true), DoRegion("gone1", "Gone", false))
     }
+    override suspend fun missingPermissions(): List<String> = missing
     override suspend fun sizes(): List<DoSize> = listOf(
         DoSize("s-1vcpu-1gb", 1024, 1, 25, 6.0, 0.009, listOf("nyc3"), true),
         DoSize("s-1vcpu-2gb", 2048, 1, 50, 12.0, 0.018, listOf("nyc3", "sfo3"), true),
