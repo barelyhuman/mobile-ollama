@@ -3,10 +3,10 @@
 The harness is measured two ways, both from `:agent` (pure JVM, no emulator needed).
 
 ```sh
-./gradlew :agent:run                      # scripted gate: replays each scenario's ideal script; must be 100%
-./gradlew :agent:installDist
-OLLAMA_API_KEY=... agent/build/install/agent/bin/agent --live gpt-oss:20b --runs 3
-agent/build/install/agent/bin/agent --live MODEL --only ambiguous-edit --runs 5
+./gradlew :evals:run                      # scripted gate: replays each scenario's ideal script; must be 100%
+./gradlew :evals:installDist
+OLLAMA_API_KEY=... evals/build/install/evals/bin/evals --live gpt-oss:20b --runs 3
+evals/build/install/evals/bin/evals --live MODEL --only ambiguous-edit --runs 5
 ```
 
 - **Scripted gate** tests the harness alone (tools, argument repair, loop control) with no model and no

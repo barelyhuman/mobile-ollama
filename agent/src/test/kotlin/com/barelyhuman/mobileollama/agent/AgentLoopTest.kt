@@ -1,8 +1,6 @@
 package com.barelyhuman.mobileollama.agent
 
-import com.barelyhuman.mobileollama.agent.eval.EvalRunner
 import com.barelyhuman.mobileollama.agent.eval.ScriptedModel
-import com.barelyhuman.mobileollama.agent.eval.builtinScenarios
 import com.barelyhuman.mobileollama.agent.eval.callMessage
 import com.barelyhuman.mobileollama.agent.eval.toolCall
 import kotlinx.coroutines.awaitCancellation
@@ -37,19 +35,6 @@ class AgentLoopTest {
     }
 
     private fun toolMessages(r: AgentResult) = r.messages.filter { it.role == "tool" }
-
-    @Test fun `every builtin scenario passes with its script`() = runTest {
-        for (s in builtinScenarios) {
-            val r = EvalRunner.run(s, ScriptedModel(s.script), "scripted")
-            assertTrue("${s.name}: ${r.detail}", r.passed)
-            assertEquals(s.name, "COMPLETED", r.finishReason)
-        }
-    }
-
-    @Test fun `recover-from-error records exactly one tool error`() = runTest {
-        val s = builtinScenarios.first { it.name == "recover-from-error" }
-        assertEquals(1, EvalRunner.run(s, ScriptedModel(s.script), "scripted").toolErrors)
-    }
 
     @Test fun `system prompt and tool specs are sent to the model`() = runTest {
         val (loop, model, _) = setup(listOf(Message.assistant("hi")))
@@ -237,18 +222,6 @@ class AgentLoopTest {
     @Test fun `context budget follows the context window setting`() {
         assertEquals(16_384 * 3, AppSettings().contextCharBudget())
         assertEquals(2_048 * 3, AppSettings(numCtx = 100).coerced().contextCharBudget())
-    }
-
-    @Test fun `the tiny-context scenario really sends only the latest turn plus the saved note`() = runTest {
-        val s = builtinScenarios.first { it.name == "notes-survive-a-tiny-context" }
-        val model = ScriptedModel(s.script)
-        val r = EvalRunner.run(s, model, "scripted")
-        assertTrue(r.detail, r.passed)
-        val lastRequest = model.received.last()
-        assertTrue(lastRequest.toString(), lastRequest.none { it.role == "user" && it.content.contains("Remember that the project is called Zephyr") })
-        assertTrue(lastRequest.first().content.contains("The project is called Zephyr."))
-        assertTrue(lastRequest.toString(), lastRequest.any { it.role == "user" && it.content.startsWith("Create title.txt") })
-        assertTrue(lastRequest.toString(), lastRequest.none { it.role == "user" && it.content.startsWith("Create a.txt") })
     }
 
     @Test fun `large tool-call arguments count toward the budget`() = runTest {

@@ -1,7 +1,6 @@
 plugins {
     alias(libs.plugins.kotlin.jvm)
     alias(libs.plugins.kotlin.serialization)
-    application
 }
 
 kotlin {
@@ -10,10 +9,6 @@ kotlin {
 java {
     sourceCompatibility = JavaVersion.VERSION_17
     targetCompatibility = JavaVersion.VERSION_17
-}
-
-application {
-    mainClass.set("com.barelyhuman.mobileollama.agent.eval.EvalMainKt")
 }
 
 dependencies {

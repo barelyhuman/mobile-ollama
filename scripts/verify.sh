@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 G=(./gradlew --no-daemon -Dorg.gradle.jvmargs="-Xmx1g -XX:MaxMetaspaceSize=384m")
 case "${1:-agent}" in
-  agent) "${G[@]}" :agent:test :agent:run ;;
-  full)  "${G[@]}" -Pkotlin.daemon.jvmargs=-Xmx768m :agent:test :agent:run testDebugUnitTest lintDebug assembleDebug ;;
+  agent) "${G[@]}" :agent:test :runner:test :evals:test :evals:run ;;
+  full)  "${G[@]}" -Pkotlin.daemon.jvmargs=-Xmx768m :agent:test :runner:test :evals:test :evals:run testDebugUnitTest lintDebug assembleDebug ;;
   *) echo "usage: $0 [agent|full]" >&2; exit 2 ;;
 esac

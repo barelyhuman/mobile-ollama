@@ -1,0 +1,33 @@
+package com.barelyhuman.mobileollama.agent.eval
+
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ScenariosTest {
+    @Test fun `every builtin scenario passes with its script`() = runTest {
+        for (s in builtinScenarios) {
+            val r = EvalRunner.run(s, ScriptedModel(s.script), "scripted")
+            assertTrue("${s.name}: ${r.detail}", r.passed)
+            assertEquals(s.name, "COMPLETED", r.finishReason)
+        }
+    }
+
+    @Test fun `recover-from-error records exactly one tool error`() = runTest {
+        val s = builtinScenarios.first { it.name == "recover-from-error" }
+        assertEquals(1, EvalRunner.run(s, ScriptedModel(s.script), "scripted").toolErrors)
+    }
+
+    @Test fun `the tiny-context scenario really sends only the latest turn plus the saved note`() = runTest {
+        val s = builtinScenarios.first { it.name == "notes-survive-a-tiny-context" }
+        val model = ScriptedModel(s.script)
+        val r = EvalRunner.run(s, model, "scripted")
+        assertTrue(r.detail, r.passed)
+        val lastRequest = model.received.last()
+        assertTrue(lastRequest.toString(), lastRequest.none { it.role == "user" && it.content.contains("Remember that the project is called Zephyr") })
+        assertTrue(lastRequest.first().content.contains("The project is called Zephyr."))
+        assertTrue(lastRequest.toString(), lastRequest.any { it.role == "user" && it.content.startsWith("Create title.txt") })
+        assertTrue(lastRequest.toString(), lastRequest.none { it.role == "user" && it.content.startsWith("Create a.txt") })
+    }
+}
