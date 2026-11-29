@@ -10,14 +10,25 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+interface SecretStore {
+    fun get(name: String): String?
+    fun put(name: String, value: String?)
+}
+
+class InMemorySecretStore : SecretStore {
+    private val values = mutableMapOf<String, String>()
+    override fun get(name: String) = values[name]
+    override fun put(name: String, value: String?) { if (value.isNullOrBlank()) values.remove(name) else values[name] = value }
+}
+
 /**
  * Stores API keys encrypted with an AES-GCM key that never leaves the Android Keystore.
  * Only ciphertext touches SharedPreferences.
  */
-class SecretStore(context: Context) {
+class KeystoreSecretStore(context: Context) : SecretStore {
     private val prefs = context.getSharedPreferences("secrets", Context.MODE_PRIVATE)
 
-    fun get(name: String): String? {
+    override fun get(name: String): String? {
         val stored = prefs.getString(name, null) ?: return null
         return runCatching {
             val bytes = Base64.decode(stored, Base64.NO_WRAP)
@@ -28,7 +39,7 @@ class SecretStore(context: Context) {
         }.getOrNull()
     }
 
-    fun put(name: String, value: String?) {
+    override fun put(name: String, value: String?) {
         if (value.isNullOrBlank()) {
             prefs.edit().remove(name).apply()
             return

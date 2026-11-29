@@ -1,27 +1,46 @@
 package com.barelyhuman.mobileollama.ui
 
-import android.app.Application
-import androidx.lifecycle.AndroidViewModel
+import android.content.Context
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import com.barelyhuman.mobileollama.agent.AgentConfig
 import com.barelyhuman.mobileollama.agent.AgentEvent
 import com.barelyhuman.mobileollama.agent.AgentLoop
+import com.barelyhuman.mobileollama.agent.AppSettings
 import com.barelyhuman.mobileollama.agent.Approver
+import com.barelyhuman.mobileollama.agent.Args
+import com.barelyhuman.mobileollama.agent.ChatItem
 import com.barelyhuman.mobileollama.agent.Decision
 import com.barelyhuman.mobileollama.agent.DefaultPrompt
 import com.barelyhuman.mobileollama.agent.FinishReason
 import com.barelyhuman.mobileollama.agent.Message
+import com.barelyhuman.mobileollama.agent.ModelClient
 import com.barelyhuman.mobileollama.agent.ModelInfo
 import com.barelyhuman.mobileollama.agent.OllamaModelClient
 import com.barelyhuman.mobileollama.agent.PermissionPolicy
 import com.barelyhuman.mobileollama.agent.Tool
 import com.barelyhuman.mobileollama.agent.ToolRegistry
+import com.barelyhuman.mobileollama.agent.ToolStatus
 import com.barelyhuman.mobileollama.agent.Workspace
 import com.barelyhuman.mobileollama.agent.fileTools
+import com.barelyhuman.mobileollama.agent.memoryTools
+import com.barelyhuman.mobileollama.agent.rebuildItems
+import com.barelyhuman.mobileollama.agent.summarizeArgs
+import com.barelyhuman.mobileollama.agent.thread.FileThreadStore
+import com.barelyhuman.mobileollama.agent.thread.ThreadMeta
+import com.barelyhuman.mobileollama.agent.titleFrom
+import com.barelyhuman.mobileollama.agent.toolStatusFor
 import com.barelyhuman.mobileollama.data.Backend
+import com.barelyhuman.mobileollama.data.KeystoreSecretStore
+import com.barelyhuman.mobileollama.data.PrefsSettingsStore
 import com.barelyhuman.mobileollama.data.SecretStore
+import com.barelyhuman.mobileollama.data.SettingsStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,102 +51,198 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
-enum class ToolStatus { Running, Done, Error }
-
-sealed interface ChatItem {
-    val id: Long
-    data class User(override val id: Long, val text: String) : ChatItem
-    data class Assistant(override val id: Long, val text: String) : ChatItem
-    data class ToolCall(
-        override val id: Long,
-        val name: String,
-        val summary: String,
-        val status: ToolStatus,
-        val output: String? = null,
-    ) : ChatItem
+/** Everything the ViewModel needs from outside, so tests can run it on the JVM with a scripted model. */
+class AppDeps(
+    val threads: FileThreadStore,
+    val settings: SettingsStore,
+    val secrets: SecretStore,
+    val modelFactory: (settings: AppSettings, model: String, apiKey: String?) -> ModelClient,
+    val listModels: suspend (settings: AppSettings, apiKey: String?) -> List<ModelInfo>,
+) {
+    companion object {
+        fun production(context: Context) = AppDeps(
+            threads = FileThreadStore(File(context.filesDir, "threads")),
+            settings = PrefsSettingsStore(context),
+            secrets = KeystoreSecretStore(context),
+            modelFactory = { s, model, key -> OllamaModelClient(s.baseUrl, model, key, s.modelOptions()) },
+            listModels = { s, key -> OllamaModelClient(s.baseUrl, "", key).listModels() },
+        )
+    }
 }
 
-data class PendingApproval(val toolName: String, val preview: String)
+private const val DEFAULT_TITLE = "New thread"
 
-data class UiState(
-    val backend: Backend = Backend.OllamaCloud,
-    val apiKey: String = "",
-    val models: List<ModelInfo> = emptyList(),
-    val loadingModels: Boolean = false,
-    val selectedModel: String? = null,
-    val items: List<ChatItem> = emptyList(),
-    val running: Boolean = false,
-    val pendingApproval: PendingApproval? = null,
-    val error: String? = null,
-)
-
-class AppViewModel(app: Application) : AndroidViewModel(app) {
-    private val secrets = SecretStore(app)
-    private val workspaceDir = File(app.filesDir, "workspace").apply { mkdirs() }
+class AppViewModel(
+    private val deps: AppDeps,
+    private val runDispatcher: CoroutineDispatcher = Dispatchers.Default,
+) : ViewModel(), AppActions {
     private val ids = AtomicLong()
-    private val _state = MutableStateFlow(
-        UiState(apiKey = secrets.get(keyName(Backend.OllamaCloud)).orEmpty()),
-    )
+    private val _state = MutableStateFlow(initialState())
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     private var runJob: Job? = null
     private var approval: CompletableDeferred<Decision>? = null
 
-    /** Transcript sent back to the model each turn (the loop adds the system prompt itself). */
+    /** Transcript of the open thread, sent back to the model each turn (the loop adds the system prompt). */
     @Volatile private var history = listOf<Message>()
+    @Volatile private var activeThread: String? = null
+    /** True while the last chat item is an assistant message still receiving deltas. */
+    @Volatile private var streaming = false
 
-    fun setApiKey(key: String) = _state.update { it.copy(apiKey = key.trim(), error = null) }
+    private fun initialState(): UiState {
+        val settings = deps.settings.load().coerced()
+        return UiState(
+            settings = settings,
+            apiKey = deps.secrets.get(Backend(settings.baseUrl).secretName).orEmpty(),
+            threads = deps.threads.list(),
+        )
+    }
 
-    fun connect() {
+    // --- threads ---
+
+    override fun newThread() {
         val s = _state.value
-        s.backend.validate(s.apiKey)?.let { msg -> _state.update { it.copy(error = msg) }; return }
-        secrets.put(keyName(s.backend), s.apiKey)
-        _state.update { it.copy(loadingModels = true, error = null) }
+        if (s.needsKey) {
+            _state.update { it.copy(screen = Screen.Settings, settingsMessage = "Add your API key to start a thread.") }
+            return
+        }
+        if (s.settings.defaultModel.isNotBlank()) createThread(s.settings.defaultModel) else {
+            _state.update { it.copy(modelPickerOpen = true, error = null) }
+            loadModels(s.settings, s.apiKey) { msg -> _state.update { it.copy(error = msg) } }
+        }
+    }
+
+    override fun createThread(model: String) {
+        val s = _state.value
+        val meta = deps.threads.create(model, s.settings.baseUrl, DEFAULT_TITLE)
+        _state.update { it.copy(modelPickerOpen = false) }
+        open(meta)
+    }
+
+    override fun dismissModelPicker() = _state.update { it.copy(modelPickerOpen = false) }
+
+    override fun openThread(id: String) {
+        deps.threads.meta(id)?.let(::open)
+    }
+
+    private fun open(meta: ThreadMeta) {
+        stop()
+        activeThread = meta.id
+        history = deps.threads.messages(meta.id)
+        streaming = false
+        val chat = ChatState(
+            threadId = meta.id,
+            title = meta.title,
+            model = meta.model,
+            items = rebuildItems(history) { ids.incrementAndGet() },
+            notes = deps.threads.memory(meta.id).read(),
+        )
+        _state.update { it.copy(screen = Screen.Chat, chat = chat, running = false, pendingApproval = null, error = null) }
+    }
+
+    override fun closeChat() {
+        stop()
+        activeThread = null
+        _state.update { it.copy(screen = Screen.Threads, chat = null, running = false, pendingApproval = null, threads = deps.threads.list()) }
+    }
+
+    override fun deleteThread(id: String) {
+        if (activeThread == id) closeChat()
+        deps.threads.delete(id)
+        _state.update { it.copy(threads = deps.threads.list()) }
+    }
+
+    override fun clearNotes() {
+        val id = activeThread ?: return
+        deps.threads.memory(id).write("")
+        updateChat { it.copy(notes = "") }
+    }
+
+    // --- settings ---
+
+    override fun openSettings() = _state.update { it.copy(screen = Screen.Settings, settingsMessage = null) }
+
+    override fun closeSettings() = _state.update { it.copy(screen = Screen.Threads, settingsMessage = null) }
+
+    override fun saveSettings(settings: AppSettings, apiKey: String) {
+        val clean = settings.coerced()
+        val key = apiKey.trim()
+        val problem = clean.validationError() ?: Backend(clean.baseUrl).validate(key)
+        if (problem != null) {
+            _state.update { it.copy(settingsMessage = problem) }
+            return
+        }
+        deps.settings.save(clean)
+        deps.secrets.put(Backend(clean.baseUrl).secretName, key)
+        _state.update { it.copy(settings = clean, apiKey = key, screen = Screen.Threads, settingsMessage = null, error = null) }
+    }
+
+    override fun testConnection(settings: AppSettings, apiKey: String) {
+        val clean = settings.coerced()
+        val key = apiKey.trim()
+        val problem = clean.validationError() ?: Backend(clean.baseUrl).validate(key)
+        if (problem != null) {
+            _state.update { it.copy(settingsMessage = problem) }
+            return
+        }
+        _state.update { it.copy(settingsMessage = "Connecting…") }
+        loadModels(clean, key) { msg -> _state.update { it.copy(settingsMessage = msg) } }
+    }
+
+    private fun loadModels(settings: AppSettings, apiKey: String, onError: (String) -> Unit) {
+        _state.update { it.copy(loadingModels = true) }
         viewModelScope.launch {
             try {
-                val models = OllamaModelClient(s.backend.baseUrl, "", s.apiKey.ifBlank { null }).listModels().sortedBy { it.name }
-                _state.update { it.copy(models = models, loadingModels = false) }
+                val models = deps.listModels(settings, apiKey.ifBlank { null }).sortedBy { it.name }
+                _state.update {
+                    it.copy(
+                        models = models, loadingModels = false,
+                        settingsMessage = if (it.screen == Screen.Settings) "Connected: ${models.size} models available" else it.settingsMessage,
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.update { it.copy(loadingModels = false, error = e.message ?: "Could not connect") }
+                _state.update { it.copy(loadingModels = false) }
+                onError(e.message ?: "Could not connect")
             }
         }
     }
 
-    fun openChat(model: String) {
-        history = emptyList()
-        _state.update { it.copy(selectedModel = model, items = emptyList(), running = false, pendingApproval = null, error = null) }
-    }
+    // --- chatting ---
 
-    fun closeChat() {
-        stop()
-        _state.update { it.copy(selectedModel = null) }
-    }
-
-    fun respond(allow: Boolean) {
-        approval?.complete(if (allow) Decision.Allow else Decision.Deny())
-    }
-
-    fun send(text: String) {
+    override fun send(text: String) {
         val s = _state.value
-        val model = s.selectedModel ?: return
+        val chat = s.chat ?: return
         if (text.isBlank() || s.running) return
-        val userMessage = Message.user(text.trim())
-        history = history + userMessage
-        _state.update { it.copy(items = it.items + ChatItem.User(ids.incrementAndGet(), text.trim()), running = true, error = null) }
+        val id = chat.threadId
+        val settings = s.settings
+        val user = Message.user(text.trim())
+        persist(id, user)
+        if (chat.title == DEFAULT_TITLE) {
+            val title = titleFrom(text)
+            deps.threads.setTitle(id, title)
+            updateChat { it.copy(title = title) }
+        }
+        _state.update {
+            it.copy(running = true, error = null)
+        }
+        updateChat { it.copy(items = it.items + ChatItem.User(ids.incrementAndGet(), text.trim())) }
 
-        val client = OllamaModelClient(s.backend.baseUrl, model, s.apiKey.ifBlank { null })
-        val ws = Workspace(workspaceDir)
+        val memory = deps.threads.memory(id)
         val loop = AgentLoop(
-            model = client,
-            tools = ToolRegistry(fileTools(ws)),
+            model = deps.modelFactory(settings, chat.model, s.apiKey.ifBlank { null }),
+            tools = ToolRegistry(fileTools(Workspace(deps.threads.workspace(id))) + memoryTools(memory)),
             permissions = PermissionPolicy(Approver { tool, args -> askUser(tool, args) }),
-            config = AgentConfig(DefaultPrompt.build("workspace")),
+            config = AgentConfig(
+                systemPrompt = DefaultPrompt.build("workspace", memory.read()),
+                systemPromptProvider = { DefaultPrompt.build("workspace", memory.read()) },
+                maxSteps = settings.maxSteps,
+            ),
         )
-        runJob = viewModelScope.launch(Dispatchers.Default) {
+        runJob = viewModelScope.launch(runDispatcher) {
             try {
-                loop.run(history, ::onEvent)
+                loop.run(history) { onEvent(id, it) }
             } catch (e: CancellationException) {
                 throw e
             } finally {
@@ -138,12 +253,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun stop() {
+    override fun stop() {
         runJob?.cancel()
         runJob = null
     }
 
-    private suspend fun askUser(tool: Tool, args: com.barelyhuman.mobileollama.agent.Args): Decision {
+    override fun respond(allow: Boolean) {
+        approval?.complete(if (allow) Decision.Allow else Decision.Deny())
+    }
+
+    private suspend fun askUser(tool: Tool, args: Args): Decision {
         val deferred = CompletableDeferred<Decision>()
         approval = deferred
         _state.update { it.copy(pendingApproval = PendingApproval(tool.name, describe(tool.name, args.toMap()))) }
@@ -155,35 +274,47 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun onEvent(e: AgentEvent) {
+    private fun persist(threadId: String, message: Message) {
+        history = history + message
+        deps.threads.append(threadId, message)
+    }
+
+    private fun updateChat(f: (ChatState) -> ChatState) = _state.update { st -> st.copy(chat = st.chat?.let(f)) }
+
+    private fun onEvent(threadId: String, e: AgentEvent) {
         when (e) {
-            is AgentEvent.TextDelta -> _state.update { st ->
-                val last = st.items.lastOrNull()
-                val items = if (last is ChatItem.Assistant && streaming) {
-                    st.items.dropLast(1) + last.copy(text = last.text + e.text)
+            is AgentEvent.TextDelta -> updateChat { chat ->
+                val last = chat.items.lastOrNull()
+                if (last is ChatItem.Assistant && streaming) {
+                    chat.copy(items = chat.items.dropLast(1) + last.copy(text = last.text + e.text))
                 } else {
                     streaming = true
-                    st.items + ChatItem.Assistant(ids.incrementAndGet(), e.text)
+                    chat.copy(items = chat.items + ChatItem.Assistant(ids.incrementAndGet(), e.text))
                 }
-                st.copy(items = items)
             }
             is AgentEvent.MessageAdded -> {
-                history = history + e.message
+                persist(threadId, e.message)
                 if (e.message.role == "assistant") finalizeAssistant(e.message.content)
             }
-            is AgentEvent.ToolStarted -> _state.update {
-                it.copy(items = it.items + ChatItem.ToolCall(ids.incrementAndGet(), e.name, summarize(e.args), ToolStatus.Running))
+            is AgentEvent.ToolStarted -> updateChat {
+                it.copy(items = it.items + ChatItem.ToolCall(ids.incrementAndGet(), e.name, summarizeArgs(e.args), ToolStatus.Running))
             }
-            is AgentEvent.ToolFinished -> _state.update { st ->
-                val status = if (e.result.isError) ToolStatus.Error else ToolStatus.Done
-                val idx = st.items.indexOfLast { it is ChatItem.ToolCall && it.name == e.name && it.status == ToolStatus.Running }
-                val items = if (idx >= 0) {
-                    st.items.toMutableList().also { list -> list[idx] = (list[idx] as ChatItem.ToolCall).copy(status = status, output = e.result.output) }
-                } else {
-                    // Rejected before it started (unknown tool, bad arguments): still show it.
-                    st.items + ChatItem.ToolCall(ids.incrementAndGet(), e.name, "", status, e.result.output)
+            is AgentEvent.ToolFinished -> {
+                updateChat { chat ->
+                    val status = toolStatusFor(e.result.output)
+                    val idx = chat.items.indexOfLast { it is ChatItem.ToolCall && it.name == e.name && it.status == ToolStatus.Running }
+                    val items = if (idx >= 0) {
+                        chat.items.toMutableList().also { list -> list[idx] = (list[idx] as ChatItem.ToolCall).copy(status = status, output = e.result.output) }
+                    } else {
+                        // Rejected before it started (unknown tool, bad arguments): still show it.
+                        chat.items + ChatItem.ToolCall(ids.incrementAndGet(), e.name, "", status, e.result.output)
+                    }
+                    chat.copy(items = items)
                 }
-                st.copy(items = items)
+                if (e.name == "remember" || e.name == "forget") {
+                    val notes = deps.threads.memory(threadId).read()
+                    updateChat { it.copy(notes = notes) }
+                }
             }
             is AgentEvent.Usage -> Unit
             is AgentEvent.Finished -> {
@@ -199,28 +330,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** True while the last item is an assistant message still receiving deltas. */
-    @Volatile private var streaming = false
-
-    /** The streamed bubble becomes the final message; text-only fallback replies had no deltas. */
+    /** The streamed bubble becomes the final message; replies that arrived without deltas are added whole. */
     private fun finalizeAssistant(content: String) {
-        _state.update { st ->
-            val last = st.items.lastOrNull()
+        updateChat { chat ->
+            val last = chat.items.lastOrNull()
             val items = when {
-                streaming && last is ChatItem.Assistant -> st.items.dropLast(1) + (if (content.isBlank()) emptyList() else listOf(last.copy(text = content)))
-                content.isNotBlank() -> st.items + ChatItem.Assistant(ids.incrementAndGet(), content)
-                else -> st.items
+                streaming && last is ChatItem.Assistant ->
+                    chat.items.dropLast(1) + (if (content.isBlank()) emptyList() else listOf(last.copy(text = content)))
+                content.isNotBlank() -> chat.items + ChatItem.Assistant(ids.incrementAndGet(), content)
+                else -> chat.items
             }
-            st.copy(items = items)
+            chat.copy(items = items)
         }
         streaming = false
     }
-
-    private fun summarize(args: kotlinx.serialization.json.JsonObject): String =
-        args.entries.joinToString(", ") { (k, v) ->
-            val text = (v as? kotlinx.serialization.json.JsonPrimitive)?.content ?: v.toString()
-            "$k=${text.replace("\n", "⏎").take(48)}"
-        }
 
     private fun describe(tool: String, args: Map<String, Any>): String = when (tool) {
         "edit_file" -> "${args["path"]}\n" + (args["old_string"] as String).lines().joinToString("\n") { "- $it" } +
@@ -229,5 +352,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         else -> args.entries.joinToString("\n") { "${it.key}: ${it.value}" }
     }.take(600)
 
-    private fun keyName(backend: Backend) = "api-key:${backend.id}"
+    companion object {
+        fun factory(context: Context): ViewModelProvider.Factory = viewModelFactory {
+            initializer { AppViewModel(AppDeps.production(context.applicationContext)) }
+        }
+    }
 }

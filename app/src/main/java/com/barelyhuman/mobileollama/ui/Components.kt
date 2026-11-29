@@ -9,6 +9,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -19,12 +20,12 @@ val Rounded = RoundedCornerShape(8.dp)
 @Composable
 fun Header(title: String, subtitle: String? = null, trailing: @Composable () -> Unit = {}) {
     Column {
-        Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp)) {
-            Column {
-                Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                subtitle?.let { Text(it, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        Box(Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp, top = 12.dp, bottom = 12.dp)) {
+            Column(Modifier.align(Alignment.CenterStart).padding(end = 96.dp)) {
+                Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                subtitle?.let { Text(it, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1) }
             }
-            Box(Modifier.align(androidx.compose.ui.Alignment.CenterEnd)) { trailing() }
+            Box(Modifier.align(Alignment.CenterEnd)) { trailing() }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
     }

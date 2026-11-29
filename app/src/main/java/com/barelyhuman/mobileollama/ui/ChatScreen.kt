@@ -1,6 +1,10 @@
 package com.barelyhuman.mobileollama.ui
 
 import androidx.activity.compose.BackHandler
+import com.barelyhuman.mobileollama.agent.ChatItem
+import com.barelyhuman.mobileollama.agent.ToolStatus
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -35,24 +39,34 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 @Composable
-fun ChatScreen(state: UiState, vm: AppViewModel) {
-    BackHandler(onBack = vm::closeChat)
+fun ChatScreen(state: UiState, actions: AppActions) {
+    val chat = state.chat ?: return
+    BackHandler(onBack = actions::closeChat)
     var input by rememberSaveable { mutableStateOf("") }
+    var showNotes by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
-    val lastLength = (state.items.lastOrNull() as? ChatItem.Assistant)?.text?.length
-    LaunchedEffect(state.items.size, lastLength, state.pendingApproval) {
-        if (state.items.isNotEmpty()) listState.scrollToItem(state.items.lastIndex)
+    val lastLength = (chat.items.lastOrNull() as? ChatItem.Assistant)?.text?.length
+    LaunchedEffect(chat.items.size, lastLength, state.pendingApproval) {
+        if (chat.items.isNotEmpty()) listState.scrollToItem(chat.items.lastIndex)
     }
 
     Column(Modifier.fillMaxSize()) {
-        Header(state.selectedModel.orEmpty(), state.backend.name) {
-            Text(
-                "Back",
-                Modifier.clickable(onClick = vm::closeChat).padding(8.dp),
-                fontSize = 15.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        Header(chat.title, chat.model) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (chat.notes.isBlank()) "Notes" else "Notes ●",
+                    Modifier.clickable { showNotes = true }.padding(10.dp),
+                    fontSize = 15.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    "Back",
+                    Modifier.clickable(onClick = actions::closeChat).padding(10.dp),
+                    fontSize = 15.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth(),
@@ -60,17 +74,17 @@ fun ChatScreen(state: UiState, vm: AppViewModel) {
             contentPadding = PaddingValues(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            if (state.items.isEmpty()) {
+            if (chat.items.isEmpty()) {
                 item {
                     Text(
-                        "Ask the agent to work on files in its workspace: create, read, search or edit. It will ask before changing anything.",
+                        "Ask the agent to work on files in this thread's workspace: create, read, search or edit. It will ask before changing anything, and it can keep notes that stay with this thread.",
                         fontSize = 15.sp,
                         lineHeight = 22.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
-            items(state.items, key = { it.id }) { item ->
+            items(chat.items, key = { it.id }) { item ->
                 when (item) {
                     is ChatItem.User -> Bubble("You", item.text, alignEnd = true)
                     is ChatItem.Assistant -> Bubble("Agent", item.text, alignEnd = false)
@@ -82,7 +96,7 @@ fun ChatScreen(state: UiState, vm: AppViewModel) {
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-        state.pendingApproval?.let { ApprovalBar(it, onAllow = { vm.respond(true) }, onDeny = { vm.respond(false) }) }
+        state.pendingApproval?.let { ApprovalBar(it, onAllow = { actions.respond(true) }, onDeny = { actions.respond(false) }) }
         Row(
             Modifier.fillMaxWidth().padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -97,16 +111,32 @@ fun ChatScreen(state: UiState, vm: AppViewModel) {
                 maxLines = 5,
             )
             if (state.running) {
-                OutlinedButton(onClick = vm::stop, shape = Rounded, modifier = Modifier.height(52.dp)) { Text("Stop") }
+                OutlinedButton(onClick = actions::stop, shape = Rounded, modifier = Modifier.height(52.dp)) { Text("Stop") }
             } else {
                 Button(
-                    onClick = { vm.send(input); input = "" },
+                    onClick = { actions.send(input); input = "" },
                     enabled = input.isNotBlank(),
                     shape = Rounded,
                     modifier = Modifier.height(52.dp),
                 ) { Text("Send") }
             }
         }
+    }
+
+    if (showNotes) {
+        AlertDialog(
+            onDismissRequest = { showNotes = false },
+            title = { Text("Thread notes") },
+            text = {
+                Text(
+                    chat.notes.ifBlank { "Nothing saved yet. The agent saves short facts here when you ask it to remember something." },
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                )
+            },
+            confirmButton = { TextButton(onClick = { showNotes = false }) { Text("Close") } },
+            dismissButton = if (chat.notes.isBlank()) null else ({ TextButton(onClick = { actions.clearNotes() }) { Text("Clear") } }),
+        )
     }
 }
 
@@ -154,9 +184,10 @@ private fun ToolCard(item: ChatItem.ToolCall) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (expanded && item.output != null) {
+            val output = item.output
+            if (expanded && output != null) {
                 Spacer(Modifier.height(8.dp))
-                Text(item.output, fontSize = 12.sp, lineHeight = 17.sp, fontFamily = FontFamily.Monospace)
+                Text(output, fontSize = 12.sp, lineHeight = 17.sp, fontFamily = FontFamily.Monospace)
             }
         }
     }

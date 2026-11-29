@@ -1,26 +1,19 @@
 package com.barelyhuman.mobileollama.data
 
-/** Where an Ollama server lives and whether it needs a bearer token. */
-data class Backend(
-    val id: String,
-    val name: String,
-    val baseUrl: String,
-    val needsApiKey: Boolean,
-) {
-    val requiresHttps: Boolean get() = needsApiKey
+/** A server the app talks to. Only the URL is configured; Ollama Cloud is the one that requires a key. */
+data class Backend(val baseUrl: String) {
+    val needsApiKey: Boolean get() = CLOUD_HOST.containsMatchIn(baseUrl)
+
+    /** Keys are stored per server URL, so switching servers never sends one server's key to another. */
+    val secretName: String get() = "api-key:$baseUrl"
 
     fun validate(apiKey: String?): String? = when {
-        requiresHttps && !baseUrl.startsWith("https://") -> "API keys are only sent over https://"
-        needsApiKey && apiKey.isNullOrBlank() -> "$name needs an API key"
+        !apiKey.isNullOrBlank() && !baseUrl.startsWith("https://") -> "API keys are only sent over https://"
+        needsApiKey && apiKey.isNullOrBlank() -> "Ollama Cloud needs an API key"
         else -> null
     }
 
-    companion object {
-        val OllamaCloud = Backend(
-            id = "ollama-cloud",
-            name = "Ollama Cloud",
-            baseUrl = "https://ollama.com",
-            needsApiKey = true,
-        )
+    private companion object {
+        val CLOUD_HOST = Regex("^https?://([^/:@]+\\.)?ollama\\.com([:/]|$)")
     }
 }

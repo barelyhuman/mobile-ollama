@@ -1,0 +1,166 @@
+package com.barelyhuman.mobileollama.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.barelyhuman.mobileollama.agent.AppSettings
+
+@Composable
+fun SettingsScreen(state: UiState, actions: AppActions) {
+    BackHandler(onBack = actions::closeSettings)
+    var baseUrl by remember { mutableStateOf(state.settings.baseUrl) }
+    var apiKey by remember { mutableStateOf(state.apiKey) }
+    var reveal by remember { mutableStateOf(false) }
+    var model by remember { mutableStateOf(state.settings.defaultModel) }
+    var numCtx by remember { mutableStateOf(state.settings.numCtx.toString()) }
+    var temperature by remember { mutableStateOf(state.settings.temperature.toString()) }
+    var maxSteps by remember { mutableStateOf(state.settings.maxSteps.toString()) }
+    var numberError by remember { mutableStateOf<String?>(null) }
+
+    /** Reads the form; null (and an inline message) if a number is not a number. */
+    fun draft(): AppSettings? {
+        val ctx = numCtx.trim().toIntOrNull()
+        val temp = temperature.trim().toDoubleOrNull()
+        val steps = maxSteps.trim().toIntOrNull()
+        numberError = when {
+            ctx == null -> "Context window must be a whole number."
+            temp == null -> "Temperature must be a number."
+            steps == null -> "Max steps must be a whole number."
+            else -> null
+        }
+        if (numberError != null) return null
+        return AppSettings(baseUrl, model, ctx!!, temp!!, steps!!)
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Header("Settings") {
+            Text(
+                "Back",
+                Modifier.clickable(onClick = actions::closeSettings).padding(12.dp),
+                fontSize = 15.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            item {
+                SectionLabel("Server")
+                OutlinedTextField(
+                    value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("Server URL") },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true, shape = Rounded,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                )
+            }
+            item {
+                OutlinedTextField(
+                    value = apiKey, onValueChange = { apiKey = it }, label = { Text("API key") },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true, shape = Rounded,
+                    placeholder = { Text("From ollama.com/settings/keys") },
+                    visualTransformation = if (reveal) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    trailingIcon = {
+                        Text(
+                            if (reveal) "Hide" else "Show",
+                            Modifier.clickable { reveal = !reveal }.padding(12.dp),
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                )
+            }
+            item {
+                OutlinedButton(
+                    onClick = { draft()?.let { actions.testConnection(it, apiKey) } },
+                    enabled = !state.loadingModels,
+                    shape = Rounded,
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                ) { Text("Test connection") }
+            }
+            item {
+                Column(Modifier.padding(top = 16.dp)) { SectionLabel("Default model") }
+                OutlinedTextField(
+                    value = model, onValueChange = { model = it }, label = { Text("Model for new threads") },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true, shape = Rounded,
+                    placeholder = { Text("Leave empty to choose each time") },
+                )
+            }
+            if (state.models.isNotEmpty()) {
+                item {
+                    Text(
+                        "Available: " + state.models.take(12).joinToString(", ") { it.name } + if (state.models.size > 12) ", …" else "",
+                        fontSize = 13.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(Modifier.padding(top = 4.dp)) {
+                        state.models.take(4).forEach { m ->
+                            Text(
+                                m.name,
+                                Modifier.clickable { model = m.name }.padding(end = 16.dp, top = 8.dp, bottom = 8.dp),
+                                fontSize = 13.sp,
+                            )
+                        }
+                    }
+                }
+            }
+            item {
+                Column(Modifier.padding(top = 16.dp)) { SectionLabel("Generation") }
+                OutlinedTextField(
+                    value = numCtx, onValueChange = { numCtx = it }, label = { Text("Context window (tokens)") },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true, shape = Rounded,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+            }
+            item {
+                OutlinedTextField(
+                    value = temperature, onValueChange = { temperature = it }, label = { Text("Temperature") },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true, shape = Rounded,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                )
+            }
+            item {
+                OutlinedTextField(
+                    value = maxSteps, onValueChange = { maxSteps = it }, label = { Text("Max steps per request") },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true, shape = Rounded,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+            }
+            (numberError ?: state.settingsMessage)?.let { msg ->
+                item { Text(msg, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+            item {
+                Button(
+                    onClick = { draft()?.let { actions.saveSettings(it, apiKey) } },
+                    shape = Rounded,
+                    modifier = Modifier.fillMaxWidth().height(48.dp).padding(top = 0.dp),
+                ) { Text("Save") }
+            }
+        }
+    }
+}
