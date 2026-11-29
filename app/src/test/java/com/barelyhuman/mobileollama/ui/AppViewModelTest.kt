@@ -581,7 +581,7 @@ class AppViewModelTest {
         assertFalse(vm.state.value.digitalOcean.connected)
     }
 
-    private fun readyToCreate(vm: AppViewModel, machine: RemoteShell? = FakeMachine(null)): Unit = runBlocking {
+    private fun readyToCreate(vm: AppViewModel, machine: RemoteShell? = FakeMachine(null)) {
         secrets.put(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET, doToken)
         doMachine = machine
         vm.openDigitalOcean()
