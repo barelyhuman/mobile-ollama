@@ -6,6 +6,9 @@ on-demand rented GPUs later.
 ## Status
 
 - [x] Ollama Cloud: API key, model list, streaming chat
+- [x] Agent loop with tool calling: read/list/grep/write/edit files in a sandboxed workspace, approval before writes
+- [x] Eval harness: scripted regression gate + live model runs ([docs/EVALS.md](docs/EVALS.md))
+- [ ] Session persistence, shell/`run_command`, web fetch, context summarization
 - [ ] Custom remote servers (LAN / tailnet / reverse proxy)
 - [ ] Rented GPU backends (RunPod, Vast.ai) with idle shutdown
 
@@ -22,6 +25,9 @@ Requires JDK 17 and the Android SDK (or just open the project in Android Studio)
 ```sh
 ./gradlew testDebugUnitTest lintDebug assembleDebug
 ```
+
+Quick checks without the Android SDK: `scripts/verify.sh` (agent tests + scripted evals).
+`scripts/checkpoint.sh "message"` verifies, commits and pushes.
 
 CI runs the same on every push and PR; each run uploads the debug APK as an artifact you can
 download and sideload.

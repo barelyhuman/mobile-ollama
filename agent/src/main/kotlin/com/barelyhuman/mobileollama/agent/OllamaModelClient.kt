@@ -63,7 +63,7 @@ class OllamaModelClient(
     private val options: ModelOptions = ModelOptions(),
     private val http: OkHttpClient = defaultHttpClient,
     /** Retries for transient failures before any output has streamed (5xx, 429, connect errors). */
-    private val maxRetries: Int = 3,
+    private val maxRetries: Int = 4,
     private val retryDelayMs: Long = 1_000,
 ) : ModelClient {
     private val baseUrl: HttpUrl = baseUrl.trimEnd('/').toHttpUrl()
@@ -126,8 +126,8 @@ class OllamaModelClient(
                 val transient = if (e is OllamaException) e.status in RETRYABLE_STATUS else true
                 if (!currentCoroutineContext().isActive || !transient || attempt >= maxRetries) throw e
             }
+            delay(retryDelayMs shl attempt) // exponential: 1s, 2s, 4s, 8s
             attempt++
-            delay(retryDelayMs * attempt)
         }
     }
 
