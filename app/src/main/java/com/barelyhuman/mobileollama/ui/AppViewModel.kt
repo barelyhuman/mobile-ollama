@@ -17,6 +17,8 @@ import com.barelyhuman.mobileollama.agent.Decision
 import com.barelyhuman.mobileollama.agent.DefaultPrompt
 import com.barelyhuman.mobileollama.agent.FinishReason
 import com.barelyhuman.mobileollama.agent.Message
+import com.barelyhuman.mobileollama.agent.RemoteToolbox
+import com.barelyhuman.mobileollama.agent.ToolException
 import com.barelyhuman.mobileollama.agent.ModelClient
 import com.barelyhuman.mobileollama.agent.ModelInfo
 import com.barelyhuman.mobileollama.agent.OllamaModelClient
@@ -29,11 +31,26 @@ import com.barelyhuman.mobileollama.agent.fileTools
 import com.barelyhuman.mobileollama.agent.memoryTools
 import com.barelyhuman.mobileollama.agent.rebuildItems
 import com.barelyhuman.mobileollama.agent.summarizeArgs
+import com.barelyhuman.mobileollama.agent.thread.DEVICE_WORKSPACE
 import com.barelyhuman.mobileollama.agent.thread.FileThreadStore
+import com.barelyhuman.mobileollama.agent.thread.REMOTE_PREFIX
 import com.barelyhuman.mobileollama.agent.thread.ThreadMeta
 import com.barelyhuman.mobileollama.agent.titleFrom
 import com.barelyhuman.mobileollama.agent.toolStatusFor
+import com.barelyhuman.mobileollama.bootstrap.HostKey
+import com.barelyhuman.mobileollama.bootstrap.HostKeyCheck
+import com.barelyhuman.mobileollama.bootstrap.RemoteShell
+import com.barelyhuman.mobileollama.bootstrap.RunnerBootstrapper
+import com.barelyhuman.mobileollama.bootstrap.RunnerInstall
+import com.barelyhuman.mobileollama.bootstrap.SshAuth
+import com.barelyhuman.mobileollama.bootstrap.SshShell
+import com.barelyhuman.mobileollama.bootstrap.SshTarget
+import com.barelyhuman.mobileollama.bootstrap.BootstrapException
+import com.barelyhuman.mobileollama.bootstrap.SshException
 import com.barelyhuman.mobileollama.data.Backend
+import com.barelyhuman.mobileollama.data.PrefsRemoteEnvironmentStore
+import com.barelyhuman.mobileollama.data.RemoteEnvironment
+import com.barelyhuman.mobileollama.data.RemoteEnvironmentStore
 import com.barelyhuman.mobileollama.data.KeystoreSecretStore
 import com.barelyhuman.mobileollama.data.PrefsSettingsStore
 import com.barelyhuman.mobileollama.data.SecretStore
@@ -48,6 +65,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import java.util.UUID
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
@@ -58,6 +78,13 @@ class AppDeps(
     val secrets: SecretStore,
     val modelFactory: (settings: AppSettings, model: String, apiKey: String?) -> ModelClient,
     val listModels: suspend (settings: AppSettings, apiKey: String?) -> List<ModelInfo>,
+    val environments: RemoteEnvironmentStore,
+    /** The runner program that setup uploads to a new machine. */
+    val runnerDist: () -> ByteArray,
+    /** Opens an SSH session. Only used while setting up a machine. */
+    val sshConnect: (SshTarget, SshAuth, HostKeyCheck) -> RemoteShell,
+    /** A client for one thread's folder on a remote machine. */
+    val remoteToolbox: (env: RemoteEnvironment, token: String, workspaceId: String) -> RemoteToolbox,
 ) {
     companion object {
         fun production(context: Context) = AppDeps(
@@ -66,6 +93,10 @@ class AppDeps(
             secrets = KeystoreSecretStore(context),
             modelFactory = { s, model, key -> OllamaModelClient(s.baseUrl, model, key, s.modelOptions()) },
             listModels = { s, key -> OllamaModelClient(s.baseUrl, "", key).listModels() },
+            environments = PrefsRemoteEnvironmentStore(context),
+            runnerDist = { context.assets.open("runner.tar.gz").use { it.readBytes() } },
+            sshConnect = { target, auth, check -> SshShell.connect(target, auth, check) },
+            remoteToolbox = { env, token, workspaceId -> RemoteToolbox(env.url, token, workspaceId, env.certSha256.ifBlank { null }) },
         )
     }
 }
@@ -75,6 +106,8 @@ private const val DEFAULT_TITLE = "New thread"
 class AppViewModel(
     private val deps: AppDeps,
     private val runDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    /** SSH setup blocks on the network and on the person confirming a host key, so it gets real threads. */
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel(), AppActions {
     private val ids = AtomicLong()
     private val _state = MutableStateFlow(initialState())
@@ -82,6 +115,11 @@ class AppViewModel(
 
     private var runJob: Job? = null
     private var approval: CompletableDeferred<Decision>? = null
+    private var setupJob: Job? = null
+    private var hostKeyAnswer: CompletableDeferred<Boolean>? = null
+    @Volatile private var setupShell: RemoteShell? = null
+    /** Workspace chosen for the thread about to be created (while the model picker is open). */
+    @Volatile private var pendingWorkspace = DEVICE_WORKSPACE
 
     /** Transcript of the open thread, sent back to the model each turn (the loop adds the system prompt). */
     @Volatile private var history = listOf<Message>()
@@ -95,17 +133,34 @@ class AppViewModel(
             settings = settings,
             apiKey = deps.secrets.get(Backend(settings.baseUrl).secretName).orEmpty(),
             threads = deps.threads.list(),
+            environments = deps.environments.list(),
         )
     }
 
     // --- threads ---
 
     override fun newThread() {
+        if (_state.value.environments.isNotEmpty()) {
+            _state.update { it.copy(workspacePickerOpen = true, error = null) }
+        } else {
+            beginThread(DEVICE_WORKSPACE)
+        }
+    }
+
+    override fun chooseWorkspace(workspace: String) {
+        _state.update { it.copy(workspacePickerOpen = false) }
+        beginThread(workspace)
+    }
+
+    override fun dismissWorkspacePicker() = _state.update { it.copy(workspacePickerOpen = false) }
+
+    private fun beginThread(workspace: String) {
         val s = _state.value
         if (s.needsKey) {
             _state.update { it.copy(screen = Screen.Settings, settingsMessage = "Add your API key to start a thread.") }
             return
         }
+        pendingWorkspace = workspace
         if (s.settings.defaultModel.isNotBlank()) createThread(s.settings.defaultModel) else {
             _state.update { it.copy(modelPickerOpen = true, error = null) }
             loadModels(s.settings, s.apiKey) { msg -> _state.update { it.copy(error = msg) } }
@@ -114,7 +169,8 @@ class AppViewModel(
 
     override fun createThread(model: String) {
         val s = _state.value
-        val meta = deps.threads.create(model, s.settings.baseUrl, DEFAULT_TITLE)
+        val meta = deps.threads.create(model, s.settings.baseUrl, DEFAULT_TITLE, pendingWorkspace)
+        pendingWorkspace = DEVICE_WORKSPACE
         _state.update { it.copy(modelPickerOpen = false) }
         open(meta)
     }
@@ -136,6 +192,8 @@ class AppViewModel(
             model = meta.model,
             items = rebuildItems(history) { ids.incrementAndGet() },
             notes = deps.threads.memory(meta.id).read(),
+            workspace = meta.workspace,
+            workspaceLabel = workspaceLabel(meta.workspace),
         )
         _state.update { it.copy(screen = Screen.Chat, chat = chat, running = false, pendingApproval = null, error = null) }
     }
@@ -209,6 +267,116 @@ class AppViewModel(
         }
     }
 
+    // --- remote machines ---
+
+    override fun openRemoteSetup() = _state.update { it.copy(screen = Screen.RemoteSetup, setup = SetupState()) }
+
+    override fun closeRemoteSetup() {
+        cancelSetup()
+        _state.update { it.copy(screen = Screen.Settings, setup = SetupState(), settingsMessage = null) }
+    }
+
+    override fun startRemoteSetup(form: SetupForm) {
+        if (_state.value.setup.running) return
+        _state.update { it.copy(setup = SetupState(running = true, log = listOf("Connecting to ${form.host}"))) }
+        setupJob = viewModelScope.launch(ioDispatcher) {
+            try {
+                val result = deps.sshConnect(SshTarget(form.host, form.sshPort, form.user), form.auth, HostKeyCheck { host, key -> askHostKey(host, key) }).use { shell ->
+                    setupShell = shell
+                    RunnerBootstrapper(deps.runnerDist(), RunnerInstall(port = form.httpsPort)).run(shell, form.host) { line -> logSetup(line) }
+                }
+                setupShell = null // the SSH session is finished and nothing from it is kept
+                val env = RemoteEnvironment(UUID.randomUUID().toString(), form.name.ifBlank { form.host }, result.url, result.certSha256)
+                deps.secrets.put(env.tokenSecretName, result.token)
+                deps.environments.save(env)
+                logSetup("Checking that this phone can reach it")
+                val reachable = runCatching { deps.remoteToolbox(env, result.token, "setup-check").check() }
+                _state.update {
+                    it.copy(
+                        environments = deps.environments.list(),
+                        setup = it.setup.copy(
+                            running = false, finished = true,
+                            warning = reachable.exceptionOrNull()?.let { e ->
+                                "The machine is set up, but this phone cannot reach ${env.url} yet: ${(e.message ?: "unknown error").removePrefix("error: ")} " +
+                                    "If the machine has a firewall or cloud security group, allow TCP port ${form.httpsPort}, then use Test."
+                            },
+                        ),
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val message = when (e) {
+                    is SshException, is BootstrapException, is IllegalArgumentException -> e.message
+                    else -> "Setup failed: ${e.message ?: e::class.simpleName}"
+                }
+                _state.update { it.copy(setup = it.setup.copy(running = false, error = message ?: "Setup failed")) }
+            } finally {
+                hostKeyAnswer = null
+                setupShell = null
+                _state.update { it.copy(setup = it.setup.copy(running = false, hostKeyPrompt = null)) }
+            }
+        }
+    }
+
+    override fun answerHostKey(trust: Boolean) {
+        hostKeyAnswer?.complete(trust)
+    }
+
+    private fun cancelSetup() {
+        hostKeyAnswer?.complete(false)
+        runCatching { setupShell?.close() }
+        setupJob?.cancel()
+        setupJob = null
+    }
+
+    /** Called on the SSH thread; blocks until the person has compared the fingerprint and answered. */
+    private fun askHostKey(host: String, key: HostKey): Boolean {
+        val answer = CompletableDeferred<Boolean>()
+        hostKeyAnswer = answer
+        _state.update { it.copy(setup = it.setup.copy(hostKeyPrompt = HostKeyPrompt(host, key.algorithm, key.sha256))) }
+        return try {
+            runBlocking { answer.await() }
+        } finally {
+            _state.update { it.copy(setup = it.setup.copy(hostKeyPrompt = null)) }
+        }
+    }
+
+    private fun logSetup(line: String) = _state.update { it.copy(setup = it.setup.copy(log = it.setup.log + line)) }
+
+    override fun testEnvironment(id: String) {
+        val env = deps.environments.list().firstOrNull { it.id == id } ?: return
+        val token = deps.secrets.get(env.tokenSecretName)
+        if (token == null) {
+            _state.update { it.copy(environmentMessage = "${env.name}: the access token is missing. Set the machine up again.") }
+            return
+        }
+        _state.update { it.copy(environmentMessage = "${env.name}: connecting…") }
+        viewModelScope.launch {
+            val message = try {
+                val tools = withContext(ioDispatcher) { deps.remoteToolbox(env, token, "setup-check").check() }
+                "${env.name}: connected, $tools tools available"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                "${env.name}: ${(e.message ?: "could not connect").removePrefix("error: ")}"
+            }
+            _state.update { it.copy(environmentMessage = message) }
+        }
+    }
+
+    override fun removeEnvironment(id: String) {
+        val env = deps.environments.list().firstOrNull { it.id == id } ?: return
+        deps.environments.remove(id)
+        deps.secrets.put(env.tokenSecretName, null)
+        _state.update {
+            it.copy(
+                environments = deps.environments.list(),
+                environmentMessage = "${env.name} was removed from this app. Its files stay on the machine.",
+            )
+        }
+    }
+
     // --- chatting ---
 
     override fun send(text: String) {
@@ -230,19 +398,26 @@ class AppViewModel(
         updateChat { it.copy(items = it.items + ChatItem.User(ids.incrementAndGet(), text.trim())) }
 
         val memory = deps.threads.memory(id)
-        val loop = AgentLoop(
-            model = deps.modelFactory(settings, chat.model, s.apiKey.ifBlank { null }),
-            tools = ToolRegistry(fileTools(Workspace(deps.threads.workspace(id))) + memoryTools(memory)),
-            permissions = PermissionPolicy(Approver { tool, args -> askUser(tool, args) }),
-            config = AgentConfig(
-                systemPrompt = DefaultPrompt.build("workspace", memory.read()),
-                systemPromptProvider = { DefaultPrompt.build("workspace", memory.read()) },
-                maxSteps = settings.maxSteps,
-                contextCharBudget = settings.contextCharBudget(),
-            ),
-        )
+        val remote = chat.workspace != DEVICE_WORKSPACE
         runJob = viewModelScope.launch(runDispatcher) {
             try {
+                val workTools = try {
+                    workTools(chat, id)
+                } catch (e: ToolException) {
+                    _state.update { it.copy(error = e.message?.removePrefix("error: ")?.replaceFirstChar { c -> c.uppercase() }) }
+                    return@launch
+                }
+                val loop = AgentLoop(
+                    model = deps.modelFactory(settings, chat.model, s.apiKey.ifBlank { null }),
+                    tools = ToolRegistry(workTools + memoryTools(memory)),
+                    permissions = PermissionPolicy(Approver { tool, args -> askUser(tool, args) }),
+                    config = AgentConfig(
+                        systemPrompt = DefaultPrompt.build("workspace", memory.read(), remote),
+                        systemPromptProvider = { DefaultPrompt.build("workspace", memory.read(), remote) },
+                        maxSteps = settings.maxSteps,
+                        contextCharBudget = settings.contextCharBudget(),
+                    ),
+                )
                 loop.run(history) { onEvent(id, it) }
             } catch (e: CancellationException) {
                 throw e
@@ -253,6 +428,24 @@ class AppViewModel(
             }
         }
     }
+
+    /** The phone's own sandbox, or the files and shell of the machine this thread lives on. */
+    private suspend fun workTools(chat: ChatState, threadId: String): List<Tool> {
+        if (chat.workspace == DEVICE_WORKSPACE) return fileTools(Workspace(deps.threads.workspace(threadId)))
+        val env = deps.environments.list().firstOrNull { "$REMOTE_PREFIX${it.id}" == chat.workspace }
+            ?: throw ToolException("error: this thread's machine was removed. Start a new thread to use another one.")
+        val token = deps.secrets.get(env.tokenSecretName)
+            ?: throw ToolException("error: the access token for ${env.name} is missing. Set the machine up again.")
+        return try {
+            deps.remoteToolbox(env, token, threadId).tools()
+        } catch (e: ToolException) {
+            throw ToolException("error: ${env.name}: ${e.message?.removePrefix("error: ")}")
+        }
+    }
+
+    private fun workspaceLabel(workspace: String): String =
+        if (workspace == DEVICE_WORKSPACE) "This phone"
+        else deps.environments.list().firstOrNull { "$REMOTE_PREFIX${it.id}" == workspace }?.name ?: "Removed machine"
 
     override fun stop() {
         runJob?.cancel()
@@ -350,6 +543,7 @@ class AppViewModel(
         "edit_file" -> "${args["path"]}\n" + (args["old_string"] as String).lines().joinToString("\n") { "- $it" } +
             "\n" + (args["new_string"] as String).lines().joinToString("\n") { "+ $it" }
         "write_file" -> "${args["path"]}\n" + (args["content"] as String)
+        "run_command" -> "$ ${args["command"]}" + (args["timeout_seconds"]?.let { "\n(stops after $it s)" } ?: "")
         else -> args.entries.joinToString("\n") { "${it.key}: ${it.value}" }
     }.take(600)
 

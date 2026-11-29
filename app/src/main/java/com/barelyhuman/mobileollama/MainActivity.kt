@@ -15,6 +15,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.barelyhuman.mobileollama.ui.AppViewModel
 import com.barelyhuman.mobileollama.ui.ChatScreen
 import com.barelyhuman.mobileollama.ui.MobileOllamaTheme
+import com.barelyhuman.mobileollama.ui.RemoteSetupScreen
 import com.barelyhuman.mobileollama.ui.Screen
 import com.barelyhuman.mobileollama.ui.SettingsScreen
 import com.barelyhuman.mobileollama.ui.ThreadListScreen
@@ -33,6 +34,7 @@ class MainActivity : ComponentActivity() {
                             Screen.Threads -> ThreadListScreen(state, vm)
                             Screen.Settings -> SettingsScreen(state, vm)
                             Screen.Chat -> ChatScreen(state, vm)
+                            Screen.RemoteSetup -> RemoteSetupScreen(state, vm)
                         }
                     }
                 }
