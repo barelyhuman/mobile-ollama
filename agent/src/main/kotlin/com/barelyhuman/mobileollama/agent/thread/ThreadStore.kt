@@ -17,7 +17,12 @@ data class ThreadMeta(
     val baseUrl: String,
     val createdAt: Long,
     val updatedAt: Long,
+    /** "device" (the phone's sandbox) or "remote:<environment id>". Threads saved before this existed are on the device. */
+    val workspace: String = DEVICE_WORKSPACE,
 )
+
+const val DEVICE_WORKSPACE = "device"
+const val REMOTE_PREFIX = "remote:"
 
 /**
  * Each thread is a folder: `thread.json` (metadata), `messages.jsonl` (transcript, one message per line,
@@ -35,10 +40,10 @@ class FileThreadStore(
         return File(root, id)
     }
 
-    @Synchronized fun create(model: String, baseUrl: String, title: String = "New thread"): ThreadMeta {
+    @Synchronized fun create(model: String, baseUrl: String, title: String = "New thread", workspace: String = DEVICE_WORKSPACE): ThreadMeta {
         val id = newId()
         val now = clock()
-        val meta = ThreadMeta(id, title, model, baseUrl, now, now)
+        val meta = ThreadMeta(id, title, model, baseUrl, now, now, workspace)
         workspace(id).mkdirs()
         writeMeta(meta)
         return meta

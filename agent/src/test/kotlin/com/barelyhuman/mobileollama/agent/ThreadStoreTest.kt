@@ -100,4 +100,16 @@ class ThreadStoreTest {
         assertEquals(listOf("User", "ToolCall", "Assistant"), items.map { it::class.simpleName })
         assertEquals(ToolStatus.Done, (items[1] as ChatItem.ToolCall).status)
     }
+
+    @Test fun `the workspace is saved, and threads saved before it existed are on the device`() {
+        val s = store()
+        val remote = s.create("m", "u", workspace = "remote:abc")
+        assertEquals("remote:abc", s.meta(remote.id)!!.workspace)
+        assertEquals("device", s.create("m", "u").workspace)
+        val id = "legacy-thread"
+        File(tmp.root, "threads/$id").mkdirs()
+        File(tmp.root, "threads/$id/thread.json").writeText("""{"id":"$id","title":"Old","model":"m","baseUrl":"u","createdAt":1,"updatedAt":2}""")
+        assertEquals("device", s.meta(id)!!.workspace)
+    }
 }
+

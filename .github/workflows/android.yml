@@ -26,7 +26,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Agent, runner and eval unit tests
-        run: ./gradlew :agent:test :runner:test :evals:test
+        run: ./gradlew :agent:test :runner:test :bootstrap:test :evals:test
 
       # Replays each eval scenario's ideal script through the real loop and tools. Must pass 100%.
       - name: Scripted eval gate
@@ -53,6 +53,8 @@ jobs:
             agent/build/test-results/
             runner/build/reports/
             runner/build/test-results/
+            bootstrap/build/reports/
+            bootstrap/build/test-results/
             evals/build/reports/
             evals/build/test-results/
           if-no-files-found: ignore
@@ -63,3 +65,36 @@ jobs:
           name: mobile-ollama-debug-${{ github.sha }}
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+  # Sets up a real machine over SSH exactly as the app does (apt packages, a systemd service, a self-signed
+  # certificate), then works through it over pinned HTTPS. A CI VM is throwaway, so this is safe here.
+  bootstrap-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Start sshd and authorize a test key
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq openssh-server
+          ssh-keygen -q -t ed25519 -N "" -f "$HOME/e2e_key"
+          mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
+          cat "$HOME/e2e_key.pub" >> "$HOME/.ssh/authorized_keys" && chmod 600 "$HOME/.ssh/authorized_keys"
+          sudo systemctl enable --now ssh
+          echo "E2E_SSH_USER=$(whoami)" >> "$GITHUB_ENV"
+          echo "E2E_SSH_KEY=$HOME/e2e_key" >> "$GITHUB_ENV"
+
+      - name: Bootstrap a real machine and use it
+        run: ./gradlew :bootstrap:test --tests '*BootstrapE2ETest*' -i
+
+      - name: Runner service log
+        if: failure()
+        run: sudo journalctl -u mobile-ollama-runner.service -n 60 --no-pager || true
