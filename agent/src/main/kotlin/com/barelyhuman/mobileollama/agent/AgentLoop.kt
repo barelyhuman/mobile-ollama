@@ -168,12 +168,16 @@ class AgentLoop(
         if (text.length <= config.maxToolOutputChars) text
         else text.take(config.maxToolOutputChars) + "\n[output truncated at ${config.maxToolOutputChars} characters]"
 
-    /** Copy of the transcript for the model: oldest tool outputs are elided once over budget. The stored transcript is untouched. */
+    /**
+     * Copy of the transcript for the model; the stored transcript is untouched. Over budget, first elide old tool
+     * output, then drop the oldest whole turns (never splitting a tool call from its result), always keeping the
+     * latest turn. Saved notes live in the system prompt, so they survive a dropped turn.
+     */
     internal fun trimForContext(messages: List<Message>): List<Message> {
-        var total = messages.sumOf { it.content.length }
+        var total = messages.sumOf { it.size() }
         if (total <= config.contextCharBudget) return messages
-        val toolIdx = messages.indices.filter { messages[it].role == "tool" }.dropLast(4)
         val out = messages.toMutableList()
+        val toolIdx = out.indices.filter { out[it].role == "tool" }.dropLast(4)
         for (i in toolIdx) {
             if (total <= config.contextCharBudget) break
             val old = out[i]
@@ -182,9 +186,27 @@ class AgentLoop(
             total -= old.content.length - stub.length
             out[i] = old.copy(content = stub)
         }
+        if (total <= config.contextCharBudget) return out
+
+        fun turnStarts() = out.indices.filter { out[it].role == "user" && out[it].content != EMPTY_REPLY_NUDGE && out[it].content != OMITTED_NOTE }
+        var dropped = false
+        while (total > config.contextCharBudget) {
+            val starts = turnStarts()
+            if (starts.size < 2) break
+            val end = starts[1]
+            for (i in starts[0] until end) total -= out[i].size()
+            repeat(end - starts[0]) { out.removeAt(starts[0]) }
+            dropped = true
+        }
+        if (dropped && out.getOrNull(1)?.content != OMITTED_NOTE) out.add(1, Message.user(OMITTED_NOTE))
         return out
     }
 }
+
+/** Rough size in characters, including tool-call arguments (a large write_file body counts). */
+internal fun Message.size(): Int = content.length + toolCalls.orEmpty().sumOf { it.function.name.length + it.function.arguments.toString().length }
+
+private const val OMITTED_NOTE = "[Earlier messages in this thread were omitted to fit the context window. Your saved notes still apply.]"
 
 const val EMPTY_REPLY_NUDGE =
     "Your last reply was empty. Continue the task: call a tool, or reply with your final answer in plain text."

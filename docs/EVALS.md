@@ -42,8 +42,28 @@ writes. In the app, writes ask first and show the content.
 | Model missed a call site and declared done | Prompt: check your work, grep for leftovers | rename-across-files gpt-oss 2/5 -> 5/5 (held out, but I had read its failure; no longer fully clean) |
 | Sporadic 500s from Ollama Cloud | Retry 429/5xx/connect errors with exponential backoff before output streams | |
 
+## Threads, notes and long conversations (2026-11-29)
+
+Each thread has its own transcript, notes and workspace; notes are shown to the model on every step. Scenarios
+that run several turns in one thread (`followUps`) measure this. `notes-survive-a-tiny-context` forces the
+budget below the system prompt so only the latest turn is ever sent; the project name must come from notes.
+A unit test checks the scripted run really drops earlier turns.
+
+Live (3 runs each): all three models pass the 4 memory scenarios, `preference-carries-over` and
+`notes-survive-a-tiny-context` (3/3 each).
+
+**A mistake worth recording:** the first live run of `notes-survive-a-tiny-context` passed 9/9, but a test I
+then wrote showed no trimming had happened (the budget was above the real conversation size). That pass meant
+nothing. Fixing it also found that the budget ignored tool-call arguments, so a large `write_file` body was
+invisible to it. Lesson: give every scenario a deterministic test that it exercises the condition it claims to.
+
+Context handling per thread: over budget, old tool output is elided, then the oldest whole turns are dropped
+(never splitting a tool call from its result; the latest turn is always kept). The budget is 3 characters per
+token of the context-window setting. The stored transcript is never shortened.
+
 ## Known gaps
 
+- Dropped turns are not summarized; only saved notes carry over. A model that forgets to call `remember` loses the fact.
 - Scenarios are small (1-3 files). Nothing yet needs running code, so there is no test-and-fix loop.
 - Only Ollama Cloud models have been run. Self-hosted models and small local ones are untested.
 - Prompt injection is only mitigated by the prompt and the approval prompt. There is no taint tracking yet.

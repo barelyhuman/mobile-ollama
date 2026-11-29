@@ -26,4 +26,7 @@ data class AppSettings(
     }
 
     fun modelOptions() = ModelOptions(numCtx = numCtx, temperature = temperature)
+
+    /** Characters of conversation to send. About 4 characters per token, keeping a quarter of the window for the reply and tool specs. */
+    fun contextCharBudget() = numCtx * 3
 }

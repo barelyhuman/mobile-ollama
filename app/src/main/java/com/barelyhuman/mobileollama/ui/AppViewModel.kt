@@ -238,6 +238,7 @@ class AppViewModel(
                 systemPrompt = DefaultPrompt.build("workspace", memory.read()),
                 systemPromptProvider = { DefaultPrompt.build("workspace", memory.read()) },
                 maxSteps = settings.maxSteps,
+                contextCharBudget = settings.contextCharBudget(),
             ),
         )
         runJob = viewModelScope.launch(runDispatcher) {

@@ -8,14 +8,15 @@ on-demand rented GPUs later.
 - [x] Ollama Cloud: API key, model list, streaming chat
 - [x] Agent loop with tool calling: read/list/grep/write/edit files in a sandboxed workspace, approval before writes
 - [x] Eval harness: scripted regression gate + live model runs ([docs/EVALS.md](docs/EVALS.md))
-- [ ] Session persistence, shell/`run_command`, web fetch, context summarization
+- [x] Threads: each has its own conversation, notes and files; chats persist; cog opens Settings (server, key, model, context)
+- [ ] Shell/`run_command`, web fetch, background runs, context summarization (see [docs/BACKLOG.md](docs/BACKLOG.md))
 - [ ] Custom remote servers (LAN / tailnet / reverse proxy)
 - [ ] Rented GPU backends (RunPod, Vast.ai) with idle shutdown
 
 ## Ollama Cloud
 
 1. Create a key at <https://ollama.com/settings/keys>.
-2. Paste it on the connect screen. It's encrypted with an Android Keystore key and only
+2. Paste it in Settings (the cog on the thread list). It's encrypted with an Android Keystore key and only
    ever sent to `https://ollama.com` as `Authorization: Bearer <key>`.
 
 ## Building

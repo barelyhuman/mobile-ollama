@@ -16,6 +16,10 @@ data class Scenario(
     val files: Map<String, String>,
     val script: List<Message>,
     val heldOut: Boolean = false,
+    /** More user messages sent in order after [prompt], in the same thread (same transcript and notes). */
+    val followUps: List<String> = emptyList(),
+    /** Overrides the context budget, to force old turns to be dropped. */
+    val contextCharBudget: Int? = null,
     /** Notes already saved in the thread before the task starts. */
     val initialMemory: String = "",
     /** Extra check on the thread's notes after the run (both this and [check] must pass). */
@@ -251,5 +255,33 @@ val builtinScenarios: List<Scenario> = listOf(
         files = emptyMap(),
         script = listOf(Message.assistant("4")),
         memoryCheck = { notes -> CheckResult(notes.isBlank(), notes) },
-    ) { _, answer -> CheckResult("4" in answer, answer) },
+    ) { _, answer -> CheckResult("4" in answer, answer) },    Scenario(
+        name = "preference-carries-over",
+        prompt = "From now on, every file you create must be named starting with out_ and end in .txt.",
+        followUps = listOf("Create a file containing the word hello."),
+        files = emptyMap(),
+        script = listOf(
+            Message.assistant("Understood."),
+            callMessage(toolCall("write_file", "path" to "out_hello.txt", "content" to "hello")),
+            Message.assistant("Created out_hello.txt."),
+        ),
+    ) { dir, _ ->
+        val files = dir.listFiles().orEmpty().filter { it.isFile }
+        CheckResult(files.size == 1 && Regex("out_.*\\.txt").matches(files[0].name) && "hello" in files[0].readText(), files.joinToString { it.name })
+    },
+    Scenario(
+        name = "notes-survive-a-tiny-context",
+        prompt = "Remember that the project is called Zephyr.",
+        followUps = listOf("Create a.txt containing the word one.", "Create b.txt containing the word two.", "Create title.txt containing just the project name."),
+        // Far below the system prompt alone, so only the latest turn is ever sent: the name must come from saved notes.
+        contextCharBudget = 500,
+        files = emptyMap(),
+        script = listOf(
+            callMessage(toolCall("remember", "note" to "The project is called Zephyr.")), Message.assistant("Noted."),
+            callMessage(toolCall("write_file", "path" to "a.txt", "content" to "one")), Message.assistant("Done."),
+            callMessage(toolCall("write_file", "path" to "b.txt", "content" to "two")), Message.assistant("Done."),
+            callMessage(toolCall("write_file", "path" to "title.txt", "content" to "Zephyr")), Message.assistant("Done."),
+        ),
+        memoryCheck = { notes -> CheckResult("zephyr" in notes.lowercase(), notes) },
+    ) { dir, _ -> CheckResult(dir.text("title.txt").trim() == "Zephyr" && dir.text("a.txt").isNotEmpty() && dir.text("b.txt").isNotEmpty(), dir.text("title.txt")) },
 )

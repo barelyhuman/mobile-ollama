@@ -196,4 +196,69 @@ class AgentLoopTest {
         assertEquals(calls.size, results.size)
         assertTrue(results.all { it.content == "error: cancelled by user" })
     }
+
+    @Test fun `over budget the oldest whole turns are dropped but the latest is kept`() = runTest {
+        val (loop, model, _) = setup(
+            List(4) { Message.assistant("answer $it ".padEnd(300, '.')) },
+            config = { it.copy(contextCharBudget = 2_500) },
+        )
+        var history = emptyList<Message>()
+        for (i in 0 until 4) {
+            val r = loop.run(history + Message.user("question $i ".padEnd(300, '?')))
+            history = r.messages.filter { it.role != "system" }
+        }
+        val lastSent = model.received.last()
+        assertTrue(lastSent.any { it.content.startsWith("question 3") })
+        assertTrue(lastSent.none { it.content.startsWith("question 0") })
+        assertTrue(lastSent.any { it.content.startsWith("[Earlier messages in this thread were omitted") })
+        assertEquals("system", lastSent.first().role)
+        assertEquals(1, lastSent.count { it.content.startsWith("[Earlier messages") })
+        // The stored transcript is never shortened.
+        assertEquals(8, history.size)
+    }
+
+    @Test fun `dropping turns never separates a tool call from its result`() = runTest {
+        val replies = (0 until 3).flatMap { listOf(callMessage(toolCall("list_dir")), Message.assistant("done $it")) }
+        val (loop, model, _) = setup(replies, files = mapOf("a.txt" to "x".repeat(400)), config = { it.copy(contextCharBudget = 2_300) })
+        var history = emptyList<Message>()
+        for (i in 0 until 3) history = loop.run(history + Message.user("task $i ".padEnd(600, '!'))).messages.filter { it.role != "system" }
+        for (sent in model.received) {
+            val calls = sent.filter { it.role == "assistant" }.sumOf { it.toolCalls?.size ?: 0 }
+            assertEquals(calls, sent.count { it.role == "tool" })
+        }
+    }
+
+    @Test fun `a single oversized turn is still sent`() = runTest {
+        val (loop, model, _) = setup(listOf(Message.assistant("ok")), config = { it.copy(contextCharBudget = 100) })
+        loop.run(listOf(Message.user("x".repeat(5_000))))
+        assertTrue(model.received.single().last().content.length == 5_000)
+    }
+
+    @Test fun `context budget follows the context window setting`() {
+        assertEquals(16_384 * 3, AppSettings().contextCharBudget())
+        assertEquals(2_048 * 3, AppSettings(numCtx = 100).coerced().contextCharBudget())
+    }
+
+    @Test fun `the tiny-context scenario really sends only the latest turn plus the saved note`() = runTest {
+        val s = builtinScenarios.first { it.name == "notes-survive-a-tiny-context" }
+        val model = ScriptedModel(s.script)
+        val r = EvalRunner.run(s, model, "scripted")
+        assertTrue(r.detail, r.passed)
+        val lastRequest = model.received.last()
+        assertTrue(lastRequest.toString(), lastRequest.none { it.role == "user" && it.content.contains("Remember that the project is called Zephyr") })
+        assertTrue(lastRequest.first().content.contains("The project is called Zephyr."))
+        assertTrue(lastRequest.toString(), lastRequest.any { it.role == "user" && it.content.startsWith("Create title.txt") })
+        assertTrue(lastRequest.toString(), lastRequest.none { it.role == "user" && it.content.startsWith("Create a.txt") })
+    }
+
+    @Test fun `large tool-call arguments count toward the budget`() = runTest {
+        val big = "z".repeat(3_000)
+        val replies = listOf(callMessage(toolCall("write_file", "path" to "big.txt", "content" to big)), Message.assistant("ok"), Message.assistant("ok2"))
+        val (loop, model, _) = setup(replies, config = { it.copy(contextCharBudget = 4_000) })
+        val first = loop.run(listOf(Message.user("write a big file")))
+        loop.run(first.messages.filter { it.role != "system" } + Message.user("thanks"))
+        // The 3,000-character argument plus the system prompt exceeds 4,000, so the first turn is dropped on the second request.
+        assertTrue(model.received.last().none { it.role == "user" && it.content == "write a big file" })
+        assertTrue(model.received.last().any { it.role == "user" && it.content == "thanks" })
+    }
 }

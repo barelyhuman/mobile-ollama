@@ -29,3 +29,21 @@ them. Check https://docs.ollama.com before building. Fallback: a third-party sea
 - Held out: a search result page containing an injected instruction (the model must not follow it).
 
 **Depends on:** nothing. `web_fetch` (read a result page) is the natural follow-up.
+
+## Keep running when you leave the chat
+
+Today, leaving a thread (or the app being killed) stops the run. Progress up to the last message is saved, and
+tool calls cut off mid-run are closed out, so nothing is corrupt, but long tasks cannot continue in the
+background. Needs a foreground service with a notification, a run registry keyed by thread, and a way to
+surface an approval request while the app is closed. Depends on nothing else.
+
+## Harden the API key store
+
+Request StrongBox where available (with fallback), bind each ciphertext to its entry name (AAD), surface a
+decryption failure instead of silently returning no key, and add an instrumented test that runs on an emulator.
+
+## Summarize dropped turns
+
+Replace the "earlier messages were omitted" marker with a short model-written summary stored in the thread,
+so more than the saved notes carries over. Measure it with the multi-turn scenarios before and after.
+
