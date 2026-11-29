@@ -130,7 +130,7 @@ class FileToolsTest {
         run("read_file", "path" to "n.py")
         val r = run("edit_file", "path" to "n.py", "old_string" to "return 1", "new_string" to "return 2")
         assertTrue(r.isError)
-        assertTrue(r.output, r.output.contains("[line 3]") && r.output.contains("  class A:"))
-        assertTrue(r.output, r.output.contains("[line 8]") && r.output.contains("  class B:"))
+        assertTrue(r.output, r.output.contains("[line 3]\nclass A:\n    def name(self):\n        return 1"))
+        assertTrue(r.output, r.output.contains("[line 8]\nclass B:\n    def name(self):\n        return 1") && r.output.contains("Do NOT set replace_all"))
     }
 }

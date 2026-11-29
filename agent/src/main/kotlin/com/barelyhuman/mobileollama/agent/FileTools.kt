@@ -169,13 +169,14 @@ class EditFile(private val ws: Workspace) : Tool {
         if (count == 0) throw ToolException("error: old_string not found in ${args.string("path")}. Re-read the file; whitespace must match exactly")
         if (count > 1 && !args.boolean("replace_all")) {
             val lines = text.lines()
-            val where = Regex(Regex.escape(old)).findAll(text).take(5).joinToString("\n") { m ->
+            val extra = old.count { it == '\n' }
+            val candidates = Regex(Regex.escape(old)).findAll(text).take(5).joinToString("\n") { m ->
                 val line = text.substring(0, m.range.first).count { it == '\n' }
-                "[line ${line + 1}]\n" + (maxOf(0, line - 2)..line).joinToString("\n") { "  ${lines[it]}" }
+                "[line ${line + 1}]\n" + (maxOf(0, line - 2)..minOf(lines.lastIndex, line + extra)).joinToString("\n") { lines[it] }
             }
             throw ToolException(
-                "error: old_string appears $count times, so it is ambiguous. Include more of the surrounding text so it matches only " +
-                    "the one you want (or set replace_all=true to change all). Matches:\n$where",
+                "error: old_string appears $count times, so it is ambiguous. Do NOT set replace_all unless you want all $count changed. " +
+                    "Instead copy the block for the one you want below as old_string, then change only what you need:\n$candidates",
             )
         }
         file.writeText(if (args.boolean("replace_all")) text.replace(old, new) else text.replaceFirst(old, new))

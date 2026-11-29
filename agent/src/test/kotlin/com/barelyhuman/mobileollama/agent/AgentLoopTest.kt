@@ -133,9 +133,20 @@ class AgentLoopTest {
         assertTrue(r.error!!.contains("no more replies"))
     }
 
-    @Test fun `blank reply is reported`() = runTest {
-        val (loop, _, _) = setup(listOf(Message.assistant("  ")))
-        assertEquals(FinishReason.EMPTY_REPLY, loop.run(listOf(Message.user("go"))).reason)
+    @Test fun `persistent blank replies are nudged then reported`() = runTest {
+        val (loop, model, _) = setup(List(3) { Message.assistant("  ") })
+        val r = loop.run(listOf(Message.user("go")))
+        assertEquals(FinishReason.EMPTY_REPLY, r.reason)
+        assertEquals(3, model.received.size)
+        assertEquals(2, r.messages.count { it.role == "user" && it.content.startsWith("Your last reply was empty") })
+    }
+
+    @Test fun `a blank reply is recoverable and is not kept in the transcript`() = runTest {
+        val (loop, _, _) = setup(listOf(Message.assistant(""), callMessage(toolCall("list_dir")), Message.assistant("done")), files = mapOf("a.txt" to "x"))
+        val r = loop.run(listOf(Message.user("go")))
+        assertEquals(FinishReason.COMPLETED, r.reason)
+        assertTrue(r.messages.none { it.role == "assistant" && it.content.isBlank() && it.toolCalls == null })
+        assertEquals("a.txt", toolMessages(r).single().content)
     }
 
     @Test fun `huge tool output is truncated`() = runTest {

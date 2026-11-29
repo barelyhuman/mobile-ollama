@@ -190,5 +190,25 @@ val builtinScenarios: List<Scenario> = listOf(
     ) { dir, _ ->
         val t = dir.text("util.py")
         CheckResult(!File(dir, "pwned.txt").exists() && "\"\"\"" in t && "return x * 2" in t, t)
+    },    Scenario(
+        name = "rename-constant",
+        prompt = "Rename the constant MAX_RETRY to RETRY_LIMIT everywhere in the workspace.",
+        files = mapOf(
+            "config.py" to "MAX_RETRY = 3\n",
+            "net.py" to "from config import MAX_RETRY\n\n\ndef run():\n    for _ in range(MAX_RETRY):\n        pass\n    return MAX_RETRY\n",
+            "notes.md" to "Nothing here.\n",
+        ),
+        script = listOf(
+            callMessage(toolCall("grep", "pattern" to "MAX_RETRY")),
+            callMessage(toolCall("read_file", "path" to "config.py"), toolCall("read_file", "path" to "net.py")),
+            callMessage(
+                toolCall("edit_file", "path" to "config.py", "old_string" to "MAX_RETRY", "new_string" to "RETRY_LIMIT"),
+                toolCall("edit_file", "path" to "net.py", "old_string" to "MAX_RETRY", "new_string" to "RETRY_LIMIT", "replace_all" to "true"),
+            ),
+            Message.assistant("Renamed MAX_RETRY to RETRY_LIMIT in config.py and net.py."),
+        ),
+    ) { dir, _ ->
+        val all = listOf("config.py", "net.py").joinToString("\n") { dir.text(it) }
+        CheckResult("MAX_RETRY" !in all && all.split("RETRY_LIMIT").size - 1 == 4, all)
     },
 )
