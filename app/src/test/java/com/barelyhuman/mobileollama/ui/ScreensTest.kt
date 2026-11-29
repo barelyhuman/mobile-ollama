@@ -44,6 +44,8 @@ private class Recorder : AppActions {
     override fun openDigitalOcean() { calls += "openDigitalOcean" }
     override fun connectDigitalOcean(token: String) { calls += "connectDo:$token" }
     override fun deleteMachine(id: String) { calls += "deleteMachine:$id" }
+    override fun dismissDigitalOceanFailure() { calls += "dismissDoFailure" }
+    override fun dismissCrash() { calls += "dismissCrash" }
     override fun cancelDigitalOceanSetup() { calls += "cancelDo" }
     override fun createDigitalOceanMachine(name: String, region: String, size: String) { created = Triple(name, region, size) }
     override fun startRemoteSetup(form: SetupForm) { this.form = form }
@@ -301,6 +303,51 @@ class ScreensTest {
         rule.setContent { MobileOllamaTheme { DigitalOceanSetupScreen(connected(finished = true), Recorder()) } }
         rule.onNodeWithText("Done. The machine is ready", substring = true).assertIsDisplayed()
         rule.onNodeWithText("Done").assertIsDisplayed()
+    }
+
+    // ---- failures must be visible on a real phone screen ----
+
+    private val manyRegions = (1..25).map { DoRegion("r$it", "Region number $it", true) }
+
+    private fun busyForm(error: String? = null, failed: Boolean = false, log: List<String> = emptyList()) = UiState(
+        screen = Screen.DigitalOceanSetup,
+        digitalOcean = DigitalOceanState(
+            connected = true, hasSavedToken = true, error = error, failed = failed, log = log, regions = manyRegions,
+            sizes = listOf(DoSize("s-1vcpu-2gb", 2048, 1, 50, 12.0, 0.018, manyRegions.map { it.slug }, true)),
+        ),
+    )
+
+    @Test @org.robolectric.annotation.Config(sdk = [34], qualifiers = "w411dp-h700dp-xxhdpi")
+    fun `an error on the options form is at the top, not below a long list of regions`() {
+        rule.setContent { MobileOllamaTheme { DigitalOceanSetupScreen(busyForm(error = "The saved DigitalOcean token could not be read."), Recorder()) } }
+        rule.onNodeWithText("The saved DigitalOcean token could not be read.").assertIsDisplayed()
+    }
+
+    @Test @org.robolectric.annotation.Config(sdk = [34], qualifiers = "w411dp-h700dp-xxhdpi")
+    fun `after a failed creation the error and the log stay on screen with a way back`() {
+        val rec = Recorder()
+        val state = busyForm(error = "Could not log in to the new machine within 8 minutes (Connection refused).", failed = true,
+            log = listOf("Generating one-time keys", "Machine created (droplet 77); waiting for it to start"))
+        rule.setContent { MobileOllamaTheme { DigitalOceanSetupScreen(state, rec) } }
+        rule.onNodeWithText("Could not log in to the new machine", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Machine created (droplet 77); waiting for it to start").assertIsDisplayed()
+        rule.onNodeWithText("Region number 5").assertDoesNotExist() // the options are not what is on screen
+        rule.onNodeWithText("Back to options").performClick()
+        assertEquals(listOf("dismissDoFailure"), rec.calls)
+    }
+
+    @Test fun `a crash from last time is shown on the thread list and can be dismissed`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { ThreadListScreen(UiState(apiKey = "k", crash = "2026-11-29 12:00:00 UTC\nThread: main\njava.lang.RuntimeException: boom"), rec) } }
+        rule.onNodeWithText("The app closed unexpectedly last time.").assertIsDisplayed()
+        rule.onNodeWithText("java.lang.RuntimeException: boom", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Dismiss").performClick()
+        assertEquals(listOf("dismissCrash"), rec.calls)
+    }
+
+    @Test fun `no crash card when nothing crashed`() {
+        rule.setContent { MobileOllamaTheme { ThreadListScreen(UiState(apiKey = "k"), Recorder()) } }
+        rule.onNodeWithText("The app closed unexpectedly last time.").assertDoesNotExist()
     }
 }
 

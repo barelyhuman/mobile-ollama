@@ -64,6 +64,8 @@ data class DigitalOceanState(
     val error: String? = null,
     val warning: String? = null,
     val finished: Boolean = false,
+    /** Creating the machine was attempted and did not work. The log and error stay on screen until dismissed. */
+    val failed: Boolean = false,
 )
 
 data class UiState(
@@ -87,6 +89,8 @@ data class UiState(
     val environmentMessage: String? = null,
     val setup: SetupState = SetupState(),
     val digitalOcean: DigitalOceanState = DigitalOceanState(),
+    /** Why the app crashed last time, if it did, so it can be shown and copied. */
+    val crash: String? = null,
 ) {
     val needsKey: Boolean get() = Backend(settings.baseUrl).needsApiKey && apiKey.isBlank()
 }

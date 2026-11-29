@@ -120,8 +120,11 @@ class DropletSetupTest {
         assertTrue("a good setup must not delete the machine", api.deleted.isEmpty())
         assertTrue(machine.closed)
         assertEquals(
-            listOf("Creating the machine at DigitalOcean", "Waiting for it to start", "Waiting for it to accept connections", "Checking the machine"),
-            progress.take(4),
+            listOf(
+                "Generating one-time keys", "Creating the machine at DigitalOcean", "Machine created (droplet 42); waiting for it to start",
+                "It is running at 203.0.113.50; waiting for it to accept connections", "Checking the machine",
+            ),
+            progress.take(5),
         )
         assertEquals("Turning SSH off", progress.last())
     }
@@ -153,6 +156,22 @@ class DropletSetupTest {
         failConnectionsBefore = 3
         run()
         assertEquals(4, attempts)
+    }
+
+    @Test fun `login problems are reported once per reason, so the log shows why it is waiting`() {
+        failConnectionsBefore = 4
+        val progress = mutableListOf<String>()
+        run(progress = { progress += it })
+        val notReady = progress.filter { it.startsWith("Not ready yet:") }
+        assertEquals("the same reason is not repeated", 1, notReady.size)
+        assertTrue(notReady.single(), notReady.single().contains("Connection refused"))
+    }
+
+    @Test fun `a stranger's host key shows up in the log as the reason`() {
+        presentedHostKey = SshKeyMaterial.generate(2048)
+        val progress = mutableListOf<String>()
+        try { run(progress = { progress += it }); fail() } catch (_: DropletSetupException) {}
+        assertTrue(progress.any { it.startsWith("Not ready yet:") && it.contains("host key was not trusted") })
     }
 
     @Test fun `once the runner is installed the one-time login is removed and ssh is turned off`() {
@@ -222,6 +241,17 @@ class DropletSetupTest {
         assertTrue("it had started", api.polls > 0)
         job.cancelAndJoin()
         assertEquals(listOf(42L), api.deleted)
+    }
+
+    @Test fun `cancelling reports in the log what became of the machine, including when it could not be deleted`() = runBlocking {
+        api.neverActive = true
+        api.deleteError = DigitalOceanException("That token is not allowed to do this.", 403)
+        val log = mutableListOf<String>()
+        val job = launch { runCatching { setup(timeouts = SetupTimeouts(startMs = Long.MAX_VALUE / 4)).create(spec) { log += it } } }
+        repeat(5) { yield() }
+        job.cancelAndJoin()
+        assertEquals(listOf(42L), api.deleted)
+        assertTrue(log.toString(), log.any { it.contains("Delete droplet 42 in the DigitalOcean dashboard") })
     }
 
     @Test fun `a custom runner port is used`() {

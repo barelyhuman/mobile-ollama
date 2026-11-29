@@ -59,6 +59,23 @@ fun ThreadListScreen(state: UiState, actions: AppActions) {
             contentPadding = PaddingValues(24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            state.crash?.let { report ->
+                item {
+                    Surface(
+                        shape = Rounded, color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface), modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("The app closed unexpectedly last time.", fontSize = 15.sp)
+                            Text("Press and hold the text below to copy it, and send it with what you were doing.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            androidx.compose.foundation.text.selection.SelectionContainer {
+                                Text(report.take(1_800), fontSize = 11.sp, lineHeight = 15.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                            }
+                            OutlinedButton(onClick = actions::dismissCrash, shape = Rounded) { Text("Dismiss") }
+                        }
+                    }
+                }
+            }
             if (state.needsKey) {
                 item {
                     Surface(

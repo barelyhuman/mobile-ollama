@@ -81,6 +81,7 @@ class AppViewModelTest {
     private val doHost = SshKeyMaterial.generate(2048)
     private var doMachine: RemoteShell? = null
     private var virtualClock = 0L
+    private var crashText: String? = null
     private var slowSleep = false // a real, cancellable wait, for tests that must catch setup in the middle
 
     @After fun tearDown() { Dispatchers.resetMain(); runner?.stop() }
@@ -102,6 +103,8 @@ class AppViewModelTest {
             runnerDist = { "dist".toByteArray() },
             sshConnect = { t, a, c -> connectHook(t, a, c) },
             remoteToolbox = { env, token, ws -> toolboxHook(env, token, ws) },
+            crashReport = { crashText },
+            clearCrashReport = { crashText = null },
             digitalOcean = { token -> digitalOcean.also { it.tokens += token } },
             dropletSetup = { api, dist ->
                 val keys = ArrayDeque(listOf(doLogin, doHost))
@@ -649,6 +652,52 @@ class AppViewModelTest {
         assertEquals(listOf(77L), digitalOcean.deleted)
         assertTrue(environments.list().isEmpty())
         assertFalse(vm.state.value.digitalOcean.creating)
+        // the failure stays on screen with its log until the person goes back, instead of vanishing into the form
+        assertTrue(vm.state.value.digitalOcean.failed)
+        assertTrue(vm.state.value.digitalOcean.log.any { it.startsWith("Machine created (droplet 77)") })
+        vm.dismissDigitalOceanFailure()
+        assertFalse(vm.state.value.digitalOcean.failed)
+        assertNull(vm.state.value.digitalOcean.error)
+        assertTrue(vm.state.value.digitalOcean.log.isEmpty())
+        assertTrue("and the options are still there", vm.state.value.digitalOcean.connected)
+    }
+
+    @Test fun `an unexpected error is reported on screen instead of crashing the app`() = runTest {
+        val vm = newVm()
+        readyToCreate(vm)
+        awaitUntil("connected") { vm.state.value.digitalOcean.connected }
+        digitalOcean.createThrows = NoSuchMethodError("java.util.Base64.getEncoder")
+        vm.createDigitalOceanMachine("box", "nyc3", "s-1vcpu-2gb")
+        awaitUntil("failed") { vm.state.value.digitalOcean.failed }
+        assertTrue(vm.state.value.digitalOcean.error!!, vm.state.value.digitalOcean.error!!.contains("java.util.Base64.getEncoder"))
+        assertFalse(vm.state.value.digitalOcean.creating)
+        digitalOcean.createThrows = IllegalStateException() // no message at all: the kind of error is still named
+        vm.dismissDigitalOceanFailure()
+        vm.createDigitalOceanMachine("box", "nyc3", "s-1vcpu-2gb")
+        awaitUntil("failed again") { vm.state.value.digitalOcean.failed }
+        assertTrue(vm.state.value.digitalOcean.error!!, vm.state.value.digitalOcean.error!!.contains("IllegalStateException"))
+    }
+
+    @Test fun `creating never fails silently`() = runTest {
+        val vm = newVm()
+        readyToCreate(vm)
+        awaitUntil("connected") { vm.state.value.digitalOcean.connected }
+        vm.createDigitalOceanMachine("box", "nyc3", "s-9vcpu-nothing")
+        assertTrue(vm.state.value.digitalOcean.error!!, vm.state.value.digitalOcean.error!!.contains("not available any more"))
+        secrets.put(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET, null) // e.g. the keystore could not decrypt it
+        vm.createDigitalOceanMachine("box", "nyc3", "s-1vcpu-2gb")
+        assertTrue(vm.state.value.digitalOcean.error!!, vm.state.value.digitalOcean.error!!.contains("could not be read"))
+        assertNull(digitalOcean.created)
+    }
+
+    @Test fun `a crash from last time is shown once and can be dismissed`() = runTest {
+        crashText = "2026-11-29 12:00:00 UTC\nThread: main\njava.lang.RuntimeException: boom"
+        val vm = newVm()
+        assertEquals(crashText, vm.state.value.crash)
+        vm.dismissCrash()
+        assertNull(vm.state.value.crash)
+        assertNull("it is gone for good, not shown again next launch", crashText)
+        assertNull(newVm().state.value.crash)
     }
 
     @Test fun `cancelling while the machine starts deletes it`() = runTest {
@@ -723,6 +772,7 @@ class AppViewModelTest {
 
 private class FakeDigitalOcean : DigitalOceanApi {
     var listError: DigitalOceanException? = null
+    var createThrows: Throwable? = null
     var missing: List<String> = emptyList()
     var deleteError: Exception? = null
     var created: List<String>? = null
@@ -741,6 +791,7 @@ private class FakeDigitalOcean : DigitalOceanApi {
         DoSize("s-2vcpu-4gb", 4096, 2, 80, 24.0, 0.036, listOf("nyc3"), true),
     )
     override suspend fun createDroplet(name: String, region: String, size: String, image: String, userData: String): DoDroplet {
+        createThrows?.let { throw it }
         created = listOf(name, region, size, image)
         return DoDroplet(77, name, "new", null)
     }

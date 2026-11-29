@@ -43,6 +43,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true // the crash report includes the app version
     }
     testOptions {
         unitTests.isIncludeAndroidResources = true

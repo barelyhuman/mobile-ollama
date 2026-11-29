@@ -93,9 +93,14 @@ class AppDeps(
     val digitalOcean: (token: String) -> DigitalOceanApi,
     /** Creates a machine and turns it into a workspace. */
     val dropletSetup: (api: DigitalOceanApi, dist: ByteArray) -> DropletSetup,
+    /** Why the app crashed last time, if it did. */
+    val crashReport: () -> String? = { null },
+    val clearCrashReport: () -> Unit = {},
 ) {
     companion object {
-        fun production(context: Context) = AppDeps(
+        fun production(context: Context): AppDeps {
+            val crashes = com.barelyhuman.mobileollama.MobileOllamaApp.crashReporter(context.applicationContext as android.app.Application)
+            return AppDeps(
             threads = FileThreadStore(File(context.filesDir, "threads")),
             settings = PrefsSettingsStore(context),
             secrets = KeystoreSecretStore(context),
@@ -107,7 +112,10 @@ class AppDeps(
             remoteToolbox = { env, token, workspaceId -> RemoteToolbox(env.url, token, workspaceId, env.certSha256.ifBlank { null }) },
             digitalOcean = { token -> DigitalOceanClient(token) },
             dropletSetup = { api, dist -> DropletSetup(api, dist, connect = { target, auth, check -> SshShell.connect(target, auth, check) }) },
+            crashReport = crashes::pending,
+            clearCrashReport = crashes::clear,
         )
+        }
     }
 }
 
@@ -145,6 +153,7 @@ class AppViewModel(
             apiKey = deps.secrets.get(Backend(settings.baseUrl).secretName).orEmpty(),
             threads = deps.threads.list(),
             environments = deps.environments.list(),
+            crash = deps.crashReport(),
         )
     }
 
@@ -394,6 +403,14 @@ class AppViewModel(
 
     // --- DigitalOcean ---
 
+    override fun dismissCrash() {
+        deps.clearCrashReport()
+        _state.update { it.copy(crash = null) }
+    }
+
+    override fun dismissDigitalOceanFailure() =
+        _state.update { it.copy(digitalOcean = it.digitalOcean.copy(failed = false, error = null, warning = null, log = emptyList())) }
+
     override fun openDigitalOcean() {
         val saved = deps.secrets.get(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET)
         _state.update { it.copy(screen = Screen.DigitalOceanSetup, digitalOcean = DigitalOceanState(hasSavedToken = saved != null)) }
@@ -442,18 +459,22 @@ class AppViewModel(
                 _state.update { it.copy(digitalOcean = it.digitalOcean.copy(loading = false, connected = true, hasSavedToken = true, regions = regions, sizes = sizes)) }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                _state.update { it.copy(digitalOcean = it.digitalOcean.copy(loading = false, connected = false, error = e.message ?: "Could not reach DigitalOcean.")) }
+            } catch (e: Throwable) {
+                _state.update { it.copy(digitalOcean = it.digitalOcean.copy(loading = false, connected = false, error = describe(e, "Could not reach DigitalOcean."))) }
             }
         }
     }
 
     override fun createDigitalOceanMachine(name: String, region: String, size: String) {
-        val token = deps.secrets.get(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET) ?: return
-        val chosen = _state.value.digitalOcean.sizes.firstOrNull { it.slug == size } ?: return
         if (_state.value.digitalOcean.creating) return
+        val token = deps.secrets.get(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET)
+        if (token == null) {
+            return failToStart("The saved DigitalOcean token could not be read. Tap \"Forget the saved token\" and paste it again.")
+        }
+        val chosen = _state.value.digitalOcean.sizes.firstOrNull { it.slug == size }
+            ?: return failToStart("That size is not available any more. Choose another.")
         val machineName = name.trim().ifEmpty { "mobile-ollama" }
-        _state.update { it.copy(digitalOcean = it.digitalOcean.copy(creating = true, error = null, warning = null, log = emptyList(), finished = false)) }
+        _state.update { it.copy(digitalOcean = it.digitalOcean.copy(creating = true, failed = false, error = null, warning = null, log = listOf("Starting"), finished = false)) }
         doJob = viewModelScope.launch(ioDispatcher) {
             try {
                 val setup = deps.dropletSetup(deps.digitalOcean(token), deps.runnerDist())
@@ -480,13 +501,21 @@ class AppViewModel(
                     )
                 }
             } catch (e: CancellationException) {
-                _state.update { it.copy(digitalOcean = it.digitalOcean.copy(creating = false)) }
+                _state.update { it.copy(digitalOcean = it.digitalOcean.copy(creating = false, failed = true, error = "Cancelled. The log shows what happened to the machine.")) }
                 throw e
-            } catch (e: Exception) {
-                _state.update { it.copy(digitalOcean = it.digitalOcean.copy(creating = false, error = e.message ?: "Setup failed.")) }
+            } catch (e: Throwable) {
+                // Not just Exception: an Error here would otherwise kill the app and look like a glitch with nothing to report.
+                _state.update { it.copy(digitalOcean = it.digitalOcean.copy(creating = false, failed = true, error = describe(e, "Setup failed."))) }
             }
         }
     }
+
+    private fun failToStart(message: String) =
+        _state.update { it.copy(digitalOcean = it.digitalOcean.copy(error = message)) }
+
+    /** A message a person can act on, including the kind of error when it has no message of its own. */
+    private fun describe(e: Throwable, fallback: String): String =
+        e.message?.takeIf { it.isNotBlank() } ?: "$fallback (${e::class.java.simpleName})"
 
     override fun cancelDigitalOceanSetup() {
         doJob?.cancel() // the setup deletes the machine it already created

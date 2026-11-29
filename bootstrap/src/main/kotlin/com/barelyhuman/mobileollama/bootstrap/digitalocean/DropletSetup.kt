@@ -46,24 +46,26 @@ class DropletSetup(
     private val connect: (SshTarget, SshAuth, HostKeyCheck) -> RemoteShell,
     private val install: RunnerInstall = RunnerInstall(),
     private val timeouts: SetupTimeouts = SetupTimeouts(),
-    private val newKey: () -> SshKeyMaterial = { SshKeyMaterial.generate() },
+    // Both keys are used once and thrown away, so 2048 bits is plenty and is several times quicker than 3072 on a phone.
+    private val newKey: () -> SshKeyMaterial = { SshKeyMaterial.generate(2048) },
     private val sleep: suspend (Long) -> Unit = { delay(it) },
     private val now: () -> Long = { System.currentTimeMillis() },
 ) {
     suspend fun create(spec: DropletSpec, progress: (String) -> Unit = {}): DropletResult {
         var dropletId: Long? = null
         try {
-            progress("Creating the machine at DigitalOcean")
+            progress("Generating one-time keys")
             val login = newKey()
             val host = newKey()
+            progress("Creating the machine at DigitalOcean")
             val droplet = api.createDroplet(spec.name, spec.region, spec.size, spec.image, CloudInit.userData(login, host))
             dropletId = droplet.id
 
-            progress("Waiting for it to start")
+            progress("Machine created (droplet ${droplet.id}); waiting for it to start")
             val address = awaitAddress(droplet.id)
 
-            progress("Waiting for it to accept connections")
-            val shell = awaitSsh(address, login, host)
+            progress("It is running at $address; waiting for it to accept connections")
+            val shell = awaitSsh(address, login, host, progress)
             val runner = shell.use {
                 val result = RunnerBootstrapper(dist, install).run(it, address, progress)
                 progress("Turning SSH off")
@@ -72,7 +74,8 @@ class DropletSetup(
             }
             return DropletResult(runner, droplet.id, address)
         } catch (e: CancellationException) {
-            dropletId?.let { id -> withContext(NonCancellable) { cleanUp(id) } }
+            // Cancelling cannot throw our own message, so say what happened to the machine in the log.
+            dropletId?.let { id -> withContext(NonCancellable) { progress(cleanUp(id)) } }
             throw e
         } catch (e: Exception) {
             val note = dropletId?.let { cleanUp(it) }
@@ -101,9 +104,10 @@ class DropletSetup(
     }
 
     /** Retries on any SSH failure: the machine is still booting, and cloud-init has not finished installing our keys yet. */
-    private suspend fun awaitSsh(address: String, login: SshKeyMaterial, host: SshKeyMaterial): RemoteShell {
+    private suspend fun awaitSsh(address: String, login: SshKeyMaterial, host: SshKeyMaterial, progress: (String) -> Unit): RemoteShell {
         val deadline = now() + timeouts.sshMs
         var last = "no answer"
+        var reported: String? = null
         while (now() < deadline) {
             try {
                 return connect(
@@ -114,6 +118,8 @@ class DropletSetup(
                 )
             } catch (e: SshException) {
                 last = e.message ?: last
+                // Say why, but only when the reason changes, so the log shows the story without filling up.
+                if (last != reported) { progress("Not ready yet: $last"); reported = last }
             }
             sleep(timeouts.pollMs)
         }

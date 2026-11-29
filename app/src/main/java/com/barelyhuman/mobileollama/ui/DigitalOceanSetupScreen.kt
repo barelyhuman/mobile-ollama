@@ -64,11 +64,17 @@ fun DigitalOceanSetupScreen(state: UiState, actions: AppActions) {
                     fontSize = 14.sp, lineHeight = 21.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (d.creating || d.finished) {
+            // Errors go first, right under the intro: a failure at the bottom of a long list of regions looks like nothing happened.
+            if (d.error != null && !d.failed) item { ErrorBanner(d.error!!) }
+            if (d.creating || d.finished || d.failed) {
+                if (d.failed) d.error?.let { msg -> item { ErrorBanner(msg) } }
                 items(d.log.size) { i -> Text(d.log[i], fontSize = 13.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 if (d.creating) {
                     item { CircularProgressIndicator(Modifier.padding(top = 8.dp), strokeWidth = 2.dp) }
                     item { OutlinedButton(onClick = actions::cancelDigitalOceanSetup, shape = Rounded, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Cancel and delete the machine") } }
+                }
+                if (d.failed) {
+                    item { Button(onClick = actions::dismissDigitalOceanFailure, shape = Rounded, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Back to options") } }
                 }
                 if (d.finished) {
                     item { Text(d.warning ?: "Done. The machine is ready: choose it when you start a new thread.", fontSize = 14.sp, lineHeight = 21.sp) }
@@ -92,7 +98,6 @@ fun DigitalOceanSetupScreen(state: UiState, actions: AppActions) {
                         )
                     }
                 }
-                d.error?.let { msg -> item { Text(msg, fontSize = 14.sp, lineHeight = 20.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
                 item {
                     Button(
                         onClick = { actions.connectDigitalOcean(token); token = "" },
@@ -110,7 +115,6 @@ fun DigitalOceanSetupScreen(state: UiState, actions: AppActions) {
                 val options = suggestedSizes(d.sizes, region)
                 if (options.isEmpty()) item { Text("No suitable machine sizes are available in this region. Pick another.", fontSize = 14.sp) }
                 items(options, key = { it.slug }) { s -> Choice("${s.label}", priceText(s), selected = s.slug == size) { size = s.slug } }
-                d.error?.let { msg -> item { Text(msg, fontSize = 14.sp, lineHeight = 20.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
                 item {
                     Button(
                         onClick = { confirm = true }, enabled = chosen != null, shape = Rounded,
@@ -149,6 +153,18 @@ private fun Choice(title: String, detail: String?, selected: Boolean, onClick: (
         Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
             Text(title + if (selected) "  ✓" else "", fontSize = 15.sp)
             detail?.let { Text(it, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+    }
+}
+
+@Composable
+fun ErrorBanner(message: String) {
+    Surface(
+        shape = Rounded, color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface), modifier = Modifier.fillMaxWidth(),
+    ) {
+        androidx.compose.foundation.text.selection.SelectionContainer {
+            Text(message, Modifier.padding(14.dp), fontSize = 14.sp, lineHeight = 20.sp)
         }
     }
 }

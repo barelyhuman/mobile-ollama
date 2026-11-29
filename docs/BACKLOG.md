@@ -68,3 +68,19 @@ so more than the saved notes carries over. Measure it with the multi-turn scenar
 - **Pick the image and see the monthly total** across all machines in Settings.
 - **Re-attach to a machine** if the app is reinstalled: list droplets with a tag the app sets (needs the tag scope).
 
+## Sign in with DigitalOcean (OAuth) instead of pasting a token
+
+Let people connect their DigitalOcean account with a browser sign-in and an approval screen, instead of creating
+and pasting an API token with the right scopes (which is easy to get wrong, as the scope list showed). Needs an
+OAuth application registered with DigitalOcean (client id, redirect URI). A mobile app cannot keep a client
+secret, so first check whether DigitalOcean supports PKCE or the implicit flow for public clients; if it only
+offers the authorization-code flow with a secret, the exchange needs a small backend. OAuth tokens are scoped by
+what the app requests and can be revoked by the person from their DigitalOcean account. Keep pasting a token as the
+fallback for people who prefer it.
+
+## Better diagnostics on a phone
+
+The crash report and the setup log exist because failures on a real phone were invisible. Possible follow-ups:
+a "Copy log" button on the setup screen, a settings page with the last crash and the last setup log, and an opt-in
+way to share them with the developer.
+

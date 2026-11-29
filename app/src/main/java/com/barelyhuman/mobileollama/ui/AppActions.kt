@@ -36,6 +36,9 @@ interface AppActions {
     fun forgetDigitalOceanToken() {}
     fun createDigitalOceanMachine(name: String, region: String, size: String) {}
     fun cancelDigitalOceanSetup() {}
+    /** Leaves the failure view and goes back to choosing a region and size. */
+    fun dismissDigitalOceanFailure() {}
+    fun dismissCrash() {}
     /** Destroys the machine at its provider (stopping the charges) and removes it from the app. */
     fun deleteMachine(id: String) {}
 }
