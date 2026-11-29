@@ -22,9 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
@@ -74,24 +72,28 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier) {
     )
 }
 
-/** Asks for a new thread name. Opens with the current name selected, and will not save a blank one. */
+/**
+ * Asks for a new thread name, starting from the current one with the cursor at its end. It will not save a blank name.
+ * The whole name is deliberately not pre-selected: selecting text in a field that also takes focus when the dialog
+ * opens put Compose into an endless composition loop in the UI tests (it never became idle).
+ */
 @Composable
 fun RenameDialog(current: String, onSave: (String) -> Unit, onCancel: () -> Unit) {
-    var value by remember { mutableStateOf(TextFieldValue(current, TextRange(0, current.length))) }
+    var text by remember { mutableStateOf(current) }
     val focus = remember { FocusRequester() }
-    val save = { if (value.text.isNotBlank()) onSave(value.text.take(MAX_TITLE)) }
+    val save = { if (text.isNotBlank()) onSave(text.take(MAX_TITLE)) }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     AlertDialog(
         onDismissRequest = onCancel,
         title = { Text("Rename thread") },
         text = {
             OutlinedTextField(
-                value = value, onValueChange = { value = it }, // not rewritten while typing: the name is tidied when saved
+                value = text, onValueChange = { text = it }, // not rewritten while typing: the name is tidied when saved
                 singleLine = true, shape = Rounded, modifier = Modifier.fillMaxWidth().focusRequester(focus),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { save() }),
             )
         },
-        confirmButton = { TextButton(onClick = { save() }, enabled = value.text.isNotBlank()) { Text("Save") } },
+        confirmButton = { TextButton(onClick = { save() }, enabled = text.isNotBlank()) { Text("Save") } },
         dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
     )
 }
