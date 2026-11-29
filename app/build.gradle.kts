@@ -17,6 +17,17 @@ android {
         versionName = "0.1.0"
     }
 
+    // One fixed debug key, so every build (local or CI) has the same signature and installs over the last one.
+    // Debug keys are public by design; a release build needs its own private key that is never committed.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
