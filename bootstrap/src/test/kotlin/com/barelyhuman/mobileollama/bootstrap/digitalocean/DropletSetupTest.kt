@@ -254,6 +254,13 @@ class DropletSetupTest {
         assertTrue(log.toString(), log.any { it.contains("Delete droplet 42 in the DigitalOcean dashboard") })
     }
 
+    @Test fun `the original error is kept as the cause so a log shows where it came from`() {
+        machine.probe = "os=Alpine\nuid=1000\nuser=setup\napt=0\nsystemd=0\nsudo=1\n"
+        val e = failure()
+        assertTrue(e.cause is com.barelyhuman.mobileollama.bootstrap.BootstrapException)
+        assertTrue(e.cause!!.message!!.contains("Debian or Ubuntu"))
+    }
+
     @Test fun `a custom runner port is used`() {
         val r = run(setup(RunnerInstall(port = 9443)))
         assertEquals("https://203.0.113.50:9443", r.runner.url)

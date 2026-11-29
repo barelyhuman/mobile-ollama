@@ -15,7 +15,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
-class DropletSetupException(message: String) : Exception(message)
+/** [cause] is the original error, kept so a log shows exactly where it came from. */
+class DropletSetupException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 data class DropletSpec(
     val name: String,
@@ -83,7 +84,7 @@ class DropletSetup(
                 is DigitalOceanException, is SshException, is BootstrapException, is DropletSetupException -> e.message
                 else -> "Setup failed: ${e.message ?: e::class.simpleName}"
             }
-            throw DropletSetupException(listOfNotNull(why, note).joinToString("\n"))
+            throw DropletSetupException(listOfNotNull(why, note).joinToString("\n"), e)
         }
     }
 
