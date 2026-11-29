@@ -71,7 +71,10 @@ fun ThreadListScreen(state: UiState, actions: AppActions) {
                             androidx.compose.foundation.text.selection.SelectionContainer {
                                 Text(report.take(1_800), fontSize = 11.sp, lineHeight = 15.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
                             }
-                            OutlinedButton(onClick = actions::dismissCrash, shape = Rounded) { Text("Dismiss") }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = actions::shareLog, shape = Rounded) { Text("Share log") }
+                                OutlinedButton(onClick = actions::dismissCrash, shape = Rounded) { Text("Dismiss") }
+                            }
                         }
                     }
                 }

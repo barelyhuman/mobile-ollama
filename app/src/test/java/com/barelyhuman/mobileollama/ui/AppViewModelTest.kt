@@ -26,6 +26,7 @@ import com.barelyhuman.mobileollama.bootstrap.digitalocean.DoRegion
 import com.barelyhuman.mobileollama.bootstrap.digitalocean.DoSize
 import com.barelyhuman.mobileollama.bootstrap.digitalocean.DropletSetup
 import kotlinx.coroutines.yield
+import com.barelyhuman.mobileollama.data.AppLog
 import com.barelyhuman.mobileollama.data.Backend
 import com.barelyhuman.mobileollama.data.InMemoryRemoteEnvironmentStore
 import com.barelyhuman.mobileollama.data.RemoteEnvironment
@@ -65,11 +66,13 @@ class AppViewModelTest {
     private lateinit var threads: FileThreadStore
     private lateinit var settings: InMemorySettingsStore
     private lateinit var secrets: InMemorySecretStore
+    private lateinit var appLog: AppLog
 
     @Before fun stores() {
         threads = FileThreadStore(File(tmp.root, "threads"))
         settings = InMemorySettingsStore(AppSettings(defaultModel = "test-model"))
         secrets = InMemorySecretStore().also { it.put(cloud.secretName, "k") }
+        appLog = AppLog(File(tmp.root, "logs/app.log"), knownSecrets = { listOfNotNull(secrets.get(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET)) })
     }
     private val environments = InMemoryRemoteEnvironmentStore()
     private var connectHook: (SshTarget, SshAuth, HostKeyCheck) -> RemoteShell = { _, _, _ -> throw SshException("no machine") }
@@ -103,6 +106,7 @@ class AppViewModelTest {
             runnerDist = { "dist".toByteArray() },
             sshConnect = { t, a, c -> connectHook(t, a, c) },
             remoteToolbox = { env, token, ws -> toolboxHook(env, token, ws) },
+            log = appLog,
             crashReport = { crashText },
             clearCrashReport = { crashText = null },
             digitalOcean = { token -> digitalOcean.also { it.tokens += token } },
@@ -698,6 +702,51 @@ class AppViewModelTest {
         assertNull(vm.state.value.crash)
         assertNull("it is gone for good, not shown again next launch", crashText)
         assertNull(newVm().state.value.crash)
+    }
+
+    @Test fun `the log tells the story of a failed creation, with the stack trace and without the token`() = runTest {
+        val vm = newVm()
+        readyToCreate(vm)
+        awaitUntil("connected") { vm.state.value.digitalOcean.connected }
+        digitalOcean.createThrows = IllegalStateException("DigitalOcean said no for token $doToken")
+        vm.createDigitalOceanMachine("My box", "nyc3", "s-1vcpu-2gb")
+        awaitUntil("failed") { vm.state.value.digitalOcean.failed }
+        val text = appLog.text()
+        assertTrue(text, text.contains("opened the DigitalOcean screen") && text.contains("loaded 2 regions and 3 sizes"))
+        assertTrue(text, text.contains("create pressed: name=\"My box\" region=nyc3 size=s-1vcpu-2gb"))
+        assertTrue(text, text.contains("Generating one-time keys") && text.contains("creating the machine failed"))
+        assertTrue("includes where it failed", text.contains("java.lang.IllegalStateException"))
+        assertFalse("the token must never reach the log", text.contains(doToken))
+    }
+
+    @Test fun `the log records a successful machine without any secrets`() = runTest {
+        startRunner("ignored").also { environments.remove(it.id) }
+        reachableRunnerHook()
+        val vm = newVm()
+        readyToCreate(vm)
+        awaitUntil("connected") { vm.state.value.digitalOcean.connected }
+        vm.createDigitalOceanMachine("box", "nyc3", "s-1vcpu-2gb")
+        awaitUntil("finished") { vm.state.value.digitalOcean.finished }
+        val text = appLog.text()
+        assertTrue(text, text.contains("machine saved: box at https://203.0.113.77:8443 (droplet 77)"))
+        assertFalse(text.contains(doToken))
+        assertFalse(text.contains(secrets.get(environments.list().single().tokenSecretName)!!))
+    }
+
+    @Test fun `a crash from last time is written into the log at startup`() = runTest {
+        crashText = "2026-11-29 12:00:00 UTC\nThread: main\njava.lang.RuntimeException: boom"
+        newVm()
+        assertTrue(appLog.text(), appLog.text().contains("the previous run crashed") && appLog.text().contains("RuntimeException: boom"))
+    }
+
+    @Test fun `the log can be exported with a header and cleared`() = runTest {
+        val vm = newVm()
+        val shared = vm.exportLogFile("App 1.0, Android 14")!!
+        assertEquals("share.log", shared.name)
+        assertTrue(shared.readText().startsWith("Mobile Ollama log\nApp 1.0, Android 14\n\n"))
+        assertTrue(shared.readText().contains("started;"))
+        vm.clearLog()
+        assertEquals("", appLog.text())
     }
 
     @Test fun `cancelling while the machine starts deletes it`() = runTest {

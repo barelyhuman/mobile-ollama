@@ -203,6 +203,18 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                 ) { Text("Use my own server (SSH)") }
             }
+            item {
+                Column(Modifier.padding(top = 16.dp)) { SectionLabel("Diagnostics") }
+                Text(
+                    "A log of what the app did, with passwords and tokens removed. Share it when something goes wrong.",
+                    Modifier.padding(top = 8.dp), fontSize = 13.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(Modifier.padding(top = 4.dp)) {
+                    TextButton(onClick = actions::shareLog) { Text("Share log") }
+                    TextButton(onClick = actions::copyLog) { Text("Copy log") }
+                    TextButton(onClick = actions::clearLog) { Text("Clear log") }
+                }
+            }
             (numberError ?: state.settingsMessage)?.let { msg ->
                 item { Text(msg, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }

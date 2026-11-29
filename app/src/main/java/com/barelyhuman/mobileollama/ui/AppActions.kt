@@ -39,6 +39,11 @@ interface AppActions {
     /** Leaves the failure view and goes back to choosing a region and size. */
     fun dismissDigitalOceanFailure() {}
     fun dismissCrash() {}
+
+    // Diagnostics (sharing and copying need an Activity, so the Activity provides those two)
+    fun shareLog() {}
+    fun copyLog() {}
+    fun clearLog() {}
     /** Destroys the machine at its provider (stopping the charges) and removes it from the app. */
     fun deleteMachine(id: String) {}
 }

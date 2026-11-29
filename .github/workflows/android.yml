@@ -49,6 +49,15 @@ jobs:
       - name: Build debug APK
         run: ./gradlew assembleDebug
 
+      # Android's asset packaging once renamed and unpacked the runner file, so the app could not find it on a phone.
+      # Unit tests use a fake runner, so check the real APK: the runner must be in it, still a gzip file.
+      - name: Check the runner program is inside the APK
+        run: |
+          unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -E "assets/runner-dist.bin" 
+          magic=$(unzip -p app/build/outputs/apk/debug/app-debug.apk assets/runner-dist.bin | head -c 2 | od -An -tx1 | tr -d ' \n')
+          echo "first bytes: $magic"
+          test "$magic" = "1f8b"
+
       - name: Upload test and lint reports
         if: always()
         uses: actions/upload-artifact@v6

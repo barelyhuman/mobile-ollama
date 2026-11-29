@@ -14,7 +14,9 @@ class MobileOllamaApp : Application() {
     companion object {
         fun crashReporter(app: Application) = CrashReporter(
             file = File(app.filesDir, "last-crash.txt"),
-            info = { "App ${BuildConfig.VERSION_NAME}, Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), ${Build.MANUFACTURER} ${Build.MODEL}" },
+            info = ::deviceInfo,
         )
+
+        fun deviceInfo() = "App ${BuildConfig.VERSION_NAME}, Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), ${Build.MANUFACTURER} ${Build.MODEL}"
     }
 }

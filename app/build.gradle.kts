@@ -65,7 +65,8 @@ evaluationDependsOn(":runner") // its distTar task must exist before this file l
 // The runner program ships inside the app: setup uploads it over SSH, so the remote machine downloads nothing.
 val runnerTar = project(":runner").tasks.named<Tar>("distTar")
 val copyRunnerDist by tasks.registering(Copy::class) {
-    from(runnerTar.flatMap { it.archiveFile }) { rename { "runner.tar.gz" } }
+    // Not "*.gz": Android's asset packaging strips that suffix and unpacks the file, so the app could not find it.
+    from(runnerTar.flatMap { it.archiveFile }) { rename { "runner-dist.bin" } }
     into(layout.buildDirectory.dir("generated/runnerAssets"))
 }
 android.sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/runnerAssets"))

@@ -46,6 +46,9 @@ private class Recorder : AppActions {
     override fun deleteMachine(id: String) { calls += "deleteMachine:$id" }
     override fun dismissDigitalOceanFailure() { calls += "dismissDoFailure" }
     override fun dismissCrash() { calls += "dismissCrash" }
+    override fun shareLog() { calls += "shareLog" }
+    override fun copyLog() { calls += "copyLog" }
+    override fun clearLog() { calls += "clearLog" }
     override fun cancelDigitalOceanSetup() { calls += "cancelDo" }
     override fun createDigitalOceanMachine(name: String, region: String, size: String) { created = Triple(name, region, size) }
     override fun startRemoteSetup(form: SetupForm) { this.form = form }
@@ -348,6 +351,30 @@ class ScreensTest {
     @Test fun `no crash card when nothing crashed`() {
         rule.setContent { MobileOllamaTheme { ThreadListScreen(UiState(apiKey = "k"), Recorder()) } }
         rule.onNodeWithText("The app closed unexpectedly last time.").assertDoesNotExist()
+    }
+
+    @Test fun `settings has diagnostics to share, copy and clear the log`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { SettingsScreen(UiState(apiKey = "k"), rec) } }
+        rule.onNodeWithText("with passwords and tokens removed", substring = true).assertExists()
+        rule.onNodeWithText("Share log").performClick()
+        rule.onNodeWithText("Copy log").performClick()
+        rule.onNodeWithText("Clear log").performClick()
+        assertEquals(listOf("shareLog", "copyLog", "clearLog"), rec.calls)
+    }
+
+    @Test fun `a failed creation offers to share the log`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { DigitalOceanSetupScreen(busyForm(error = "Setup failed.", failed = true, log = listOf("Generating one-time keys")), rec) } }
+        rule.onNodeWithText("Share log").performClick()
+        assertEquals(listOf("shareLog"), rec.calls)
+    }
+
+    @Test fun `the crash card offers to share the log`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { ThreadListScreen(UiState(apiKey = "k", crash = "java.lang.RuntimeException: boom"), rec) } }
+        rule.onNodeWithText("Share log").performClick()
+        assertEquals(listOf("shareLog"), rec.calls)
     }
 }
 

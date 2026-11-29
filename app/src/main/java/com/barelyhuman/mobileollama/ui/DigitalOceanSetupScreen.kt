@@ -75,6 +75,7 @@ fun DigitalOceanSetupScreen(state: UiState, actions: AppActions) {
                 }
                 if (d.failed) {
                     item { Button(onClick = actions::dismissDigitalOceanFailure, shape = Rounded, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Back to options") } }
+                    item { OutlinedButton(onClick = actions::shareLog, shape = Rounded, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Share log") } }
                 }
                 if (d.finished) {
                     item { Text(d.warning ?: "Done. The machine is ready: choose it when you start a new thread.", fontSize = 14.sp, lineHeight = 21.sp) }

@@ -174,5 +174,12 @@ class RunnerBootstrapperTest {
         assertTrue(install, install.contains("DPkg::Lock::Timeout=300") && install.contains("Acquire::Retries=5") && install.contains("for attempt in 1 2 3"))
         assertTrue(install.contains("openjdk-17-jre-headless") && install.contains("git") && install.contains("python3"))
     }
+
+    @Test fun `the runner archive is unpacked whether or not it is compressed`() {
+        val m = FakeMachine()
+        RunnerBootstrapper(dist).run(m, "h.example")
+        val unpack = m.execs.single { it.script.contains("--strip-components=1") }.script
+        assertTrue(unpack, unpack.contains("tar xf ") && !unpack.contains("tar xzf"))
+    }
 }
 
