@@ -47,6 +47,12 @@ android {
     }
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            // Robolectric downloads the Android framework jar (about 150 MB) when tests run. Maven Central rate-limits
+            // shared CI machines (HTTP 429), so fetch it from Google's mirror of Maven Central instead.
+            it.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
+            it.systemProperty("robolectric.dependency.repo.id", "central-mirror")
+        }
     }
     lint {
         warningsAsErrors = false

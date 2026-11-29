@@ -25,6 +25,14 @@ jobs:
       # Also validates gradle-wrapper.jar against Gradle's published checksums.
       - uses: gradle/actions/setup-gradle@v5
 
+      # Robolectric downloads a ~150 MB Android framework jar on first use, and Maven Central rate-limits CI
+      # machines (HTTP 429), which failed every UI test once. Keep it between runs.
+      - name: Cache Robolectric's Android framework jar
+        uses: actions/cache@v5
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
+
       - name: Agent, runner and eval unit tests
         run: ./gradlew :agent:test :runner:test :bootstrap:test :evals:test
 
