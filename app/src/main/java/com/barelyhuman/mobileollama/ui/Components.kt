@@ -1,6 +1,7 @@
 package com.barelyhuman.mobileollama.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
@@ -10,7 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -30,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -73,27 +74,27 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier) {
 }
 
 /**
- * Asks for a new thread name, starting from the current one with the cursor at its end. It will not save a blank name.
- * The whole name is deliberately not pre-selected: selecting text in a field that also takes focus when the dialog
- * opens put Compose into an endless composition loop in the UI tests (it never became idle).
+ * Renames a thread in place: a text box with Save and Cancel, shown where the name is (a thread's row, or under a
+ * chat's header). It is not a dialog on purpose: a text field inside a dialog window never finished measuring in
+ * the UI tests at ordinary phone widths (360 and 411 dp), even with the stock Material dialog, and an inline editor
+ * has no window of its own to get wrong. A blank name cannot be saved, and the name is cut to 80 characters.
  */
 @Composable
-fun RenameDialog(current: String, onSave: (String) -> Unit, onCancel: () -> Unit) {
+fun RenameField(current: String, onSave: (String) -> Unit, onCancel: () -> Unit, modifier: Modifier = Modifier) {
     var text by remember { mutableStateOf(current) }
     val focus = remember { FocusRequester() }
     val save = { if (text.isNotBlank()) onSave(text.take(MAX_TITLE)) }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    AlertDialog(
-        onDismissRequest = onCancel,
-        title = { Text("Rename thread") },
-        text = {
-            OutlinedTextField(
-                value = text, onValueChange = { text = it }, // not rewritten while typing: the name is tidied when saved
-                singleLine = true, shape = Rounded, modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { save() }),
-            )
-        },
-        confirmButton = { TextButton(onClick = { save() }, enabled = text.isNotBlank()) { Text("Save") } },
-        dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
-    )
+    Column(modifier) {
+        OutlinedTextField(
+            value = text, onValueChange = { text = it }, // not rewritten while typing: the name is tidied when saved
+            singleLine = true, shape = Rounded, placeholder = { Text("Thread name") },
+            modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag("rename-field"),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { save() }),
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = onCancel) { Text("Cancel") }
+            TextButton(onClick = { save() }, enabled = text.isNotBlank()) { Text("Save") }
+        }
+    }
 }

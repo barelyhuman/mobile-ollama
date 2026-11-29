@@ -117,7 +117,19 @@ fun ThreadListScreen(state: UiState, actions: AppActions) {
             } else {
                 item { Spacer(Modifier.height(4.dp)); SectionLabel("Recent") }
                 items(state.threads, key = { it.id }) { thread ->
-                    Surface(
+                    if (renaming?.id == thread.id) {
+                        Surface(
+                            shape = Rounded, color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface), modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            RenameField(
+                                current = thread.title,
+                                onSave = { actions.renameThread(thread.id, it); renaming = null },
+                                onCancel = { renaming = null },
+                                modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
+                            )
+                        }
+                    } else Surface(
                         onClick = { actions.openThread(thread.id) },
                         shape = Rounded,
                         color = MaterialTheme.colorScheme.surface,
@@ -151,14 +163,6 @@ fun ThreadListScreen(state: UiState, actions: AppActions) {
                 }
             }
         }
-    }
-
-    renaming?.let { thread ->
-        RenameDialog(
-            current = thread.title,
-            onSave = { actions.renameThread(thread.id, it); renaming = null },
-            onCancel = { renaming = null },
-        )
     }
 
     confirmDelete?.let { thread ->

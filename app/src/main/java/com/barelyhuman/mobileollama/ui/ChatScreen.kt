@@ -69,6 +69,14 @@ fun ChatScreen(state: UiState, actions: AppActions) {
                 )
             }
         }
+        if (renaming) {
+            RenameField(
+                current = chat.title,
+                onSave = { actions.renameThread(chat.threadId, it); renaming = false },
+                onCancel = { renaming = false },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
+            )
+        }
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth(),
             state = listState,
@@ -122,14 +130,6 @@ fun ChatScreen(state: UiState, actions: AppActions) {
                 ) { Text("Send") }
             }
         }
-    }
-
-    if (renaming) {
-        RenameDialog(
-            current = chat.title,
-            onSave = { actions.renameThread(chat.threadId, it); renaming = false },
-            onCancel = { renaming = false },
-        )
     }
 
     if (showNotes) {

@@ -7,7 +7,9 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
@@ -416,48 +418,60 @@ class ScreensTest {
     // ---- renaming threads ----
 
     private fun editableText(): String =
-        rule.onNode(hasSetTextAction()).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text
+        rule.onNodeWithTag("rename-field").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text
 
-    @Test fun `a thread on the list can be renamed, starting from its current name`() {
+    @Test fun `a thread on the list can be renamed in place, starting from its current name`() {
         val rec = Recorder()
         rule.setContent { MobileOllamaTheme { ThreadListScreen(UiState(apiKey = "k", threads = listOf(thread)), rec) } }
+        rule.onNodeWithTag("rename-field").assertDoesNotExist()
         rule.onNodeWithText("Rename").performClick()
-        rule.onNodeWithText("Rename thread").assertIsDisplayed()
         assertEquals("Fix the typo", editableText())
-        rule.onNode(hasSetTextAction()).performTextReplacement("Release plan")
+        rule.onNodeWithTag("rename-field").performTextReplacement("Release plan")
         rule.onNodeWithText("Save").performClick()
         assertEquals(listOf("rename:t1:Release plan"), rec.calls)
-        rule.onNodeWithText("Rename thread").assertDoesNotExist()
+        rule.onNodeWithTag("rename-field").assertDoesNotExist()
+    }
+
+    @Test fun `while renaming, the row is the editor and the thread is not opened`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { ThreadListScreen(UiState(apiKey = "k", threads = listOf(thread, thread.copy(id = "t2", title = "Other"))), rec) } }
+        rule.onAllNodesWithText("Rename")[0].performClick() // the first row's link
+        rule.onNodeWithTag("rename-field").assertExists()
+        rule.onNodeWithText("Other").assertExists() // the other thread is still listed normally
+        assertTrue(rec.calls.isEmpty())
     }
 
     @Test fun `a blank name cannot be saved and cancel changes nothing`() {
         val rec = Recorder()
         rule.setContent { MobileOllamaTheme { ThreadListScreen(UiState(apiKey = "k", threads = listOf(thread)), rec) } }
         rule.onNodeWithText("Rename").performClick()
-        rule.onNode(hasSetTextAction()).performTextReplacement("   ")
+        rule.onNodeWithTag("rename-field").performTextReplacement("   ")
         rule.onNodeWithText("Save").assertIsNotEnabled()
         rule.onNodeWithText("Cancel").performClick()
         assertTrue(rec.calls.isEmpty())
-        rule.onNodeWithText("Rename thread").assertDoesNotExist()
+        rule.onNodeWithTag("rename-field").assertDoesNotExist()
+        rule.onNodeWithText("Fix the typo").assertExists() // back to the normal row, name unchanged
     }
 
     @Test fun `a very long name is cut to 80 characters when saved`() {
         val rec = Recorder()
         rule.setContent { MobileOllamaTheme { ThreadListScreen(UiState(apiKey = "k", threads = listOf(thread)), rec) } }
         rule.onNodeWithText("Rename").performClick()
-        rule.onNode(hasSetTextAction()).performTextReplacement("x".repeat(150))
+        rule.onNodeWithTag("rename-field").performTextReplacement("x".repeat(150))
         rule.onNodeWithText("Save").performClick()
         assertEquals(listOf("rename:t1:" + "x".repeat(80)), rec.calls)
     }
 
-    @Test fun `tapping the title inside a chat renames that thread`() {
+    @Test fun `tapping the title inside a chat renames that thread in place`() {
         val rec = Recorder()
         rule.setContent { MobileOllamaTheme { ChatScreen(chatState(), rec) } }
+        rule.onNodeWithTag("rename-field").assertDoesNotExist()
         rule.onNodeWithContentDescription("Rename thread").performClick()
         assertEquals("Fix the typo", editableText())
-        rule.onNode(hasSetTextAction()).performTextReplacement("Typos")
+        rule.onNodeWithTag("rename-field").performTextReplacement("Typos")
         rule.onNodeWithText("Save").performClick()
         assertEquals(listOf("rename:t1:Typos"), rec.calls)
+        rule.onNodeWithTag("rename-field").assertDoesNotExist()
     }
 
     @Test fun `other screens have no rename icon in their header`() {
