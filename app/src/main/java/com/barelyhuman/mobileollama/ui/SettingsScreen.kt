@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -33,6 +35,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.barelyhuman.mobileollama.agent.AppSettings
+import com.barelyhuman.mobileollama.data.RemoteEnvironment
 
 @Composable
 fun SettingsScreen(state: UiState, actions: AppActions) {
@@ -45,6 +48,7 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
     var temperature by remember { mutableStateOf(state.settings.temperature.toString()) }
     var maxSteps by remember { mutableStateOf(state.settings.maxSteps.toString()) }
     var numberError by remember { mutableStateOf<String?>(null) }
+    var confirmDelete by remember { mutableStateOf<RemoteEnvironment?>(null) }
 
     /** Reads the form; null (and an inline message) if a number is not a number. */
     fun draft(): AppSettings? {
@@ -170,10 +174,17 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
                     Row(Modifier.padding(start = 16.dp, top = 10.dp, bottom = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(env.name, fontSize = 15.sp)
-                            Text(env.url, fontSize = 12.sp, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                env.url + (env.monthlyUsd?.let { "  ·  about $%.0f/month at DigitalOcean".format(it) } ?: ""),
+                                fontSize = 12.sp, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                         Text("Test", Modifier.clickable { actions.testEnvironment(env.id) }.padding(10.dp), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("Remove", Modifier.clickable { actions.removeEnvironment(env.id) }.padding(10.dp), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (env.isDigitalOcean) {
+                            Text("Delete", Modifier.clickable { confirmDelete = env }.padding(10.dp), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            Text("Remove", Modifier.clickable { actions.removeEnvironment(env.id) }.padding(10.dp), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
             }
@@ -181,10 +192,16 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
                 item { Text(msg, fontSize = 13.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             item {
+                Button(
+                    onClick = actions::openDigitalOcean, shape = Rounded,
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                ) { Text("Create a DigitalOcean machine") }
+            }
+            item {
                 OutlinedButton(
                     onClick = actions::openRemoteSetup, shape = Rounded,
                     modifier = Modifier.fillMaxWidth().height(48.dp),
-                ) { Text("Set up a machine") }
+                ) { Text("Use my own server (SSH)") }
             }
             (numberError ?: state.settingsMessage)?.let { msg ->
                 item { Text(msg, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -197,5 +214,25 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
                 ) { Text("Save") }
             }
         }
+    }
+
+    confirmDelete?.let { env ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text("Delete this machine?") },
+            text = {
+                Text(
+                    "\"${env.name}\" will be deleted at DigitalOcean along with everything on it, and its charges stop. This cannot be undone.",
+                    fontSize = 14.sp, lineHeight = 21.sp,
+                )
+            },
+            confirmButton = { TextButton(onClick = { actions.deleteMachine(env.id); confirmDelete = null }) { Text("Delete machine") } },
+            dismissButton = {
+                Column {
+                    TextButton(onClick = { confirmDelete = null }) { Text("Keep it") }
+                    TextButton(onClick = { actions.removeEnvironment(env.id); confirmDelete = null }) { Text("Only remove from this app") }
+                }
+            },
+        )
     }
 }

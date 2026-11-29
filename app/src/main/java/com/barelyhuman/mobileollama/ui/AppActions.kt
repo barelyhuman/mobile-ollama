@@ -28,4 +28,14 @@ interface AppActions {
     fun answerHostKey(trust: Boolean) {}
     fun testEnvironment(id: String) {}
     fun removeEnvironment(id: String) {}
+
+    // DigitalOcean
+    fun openDigitalOcean() {}
+    fun closeDigitalOcean() {}
+    fun connectDigitalOcean(token: String) {}
+    fun forgetDigitalOceanToken() {}
+    fun createDigitalOceanMachine(name: String, region: String, size: String) {}
+    fun cancelDigitalOceanSetup() {}
+    /** Destroys the machine at its provider (stopping the charges) and removes it from the app. */
+    fun deleteMachine(id: String) {}
 }

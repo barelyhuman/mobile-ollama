@@ -14,6 +14,8 @@ import com.barelyhuman.mobileollama.agent.ChatItem
 import com.barelyhuman.mobileollama.agent.ToolStatus
 import com.barelyhuman.mobileollama.agent.thread.ThreadMeta
 import com.barelyhuman.mobileollama.bootstrap.SshAuth
+import com.barelyhuman.mobileollama.bootstrap.digitalocean.DoRegion
+import com.barelyhuman.mobileollama.bootstrap.digitalocean.DoSize
 import com.barelyhuman.mobileollama.data.RemoteEnvironment
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -24,6 +26,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 private class Recorder : AppActions {
+    var created: Triple<String, String, String>? = null
     var form: SetupForm? = null
     val calls = mutableListOf<String>()
     var saved: Pair<AppSettings, String>? = null
@@ -38,6 +41,11 @@ private class Recorder : AppActions {
     override fun openRemoteSetup() { calls += "openRemoteSetup" }
     override fun testEnvironment(id: String) { calls += "test:$id" }
     override fun removeEnvironment(id: String) { calls += "remove:$id" }
+    override fun openDigitalOcean() { calls += "openDigitalOcean" }
+    override fun connectDigitalOcean(token: String) { calls += "connectDo:$token" }
+    override fun deleteMachine(id: String) { calls += "deleteMachine:$id" }
+    override fun cancelDigitalOceanSetup() { calls += "cancelDo" }
+    override fun createDigitalOceanMachine(name: String, region: String, size: String) { created = Triple(name, region, size) }
     override fun startRemoteSetup(form: SetupForm) { this.form = form }
     override fun saveSettings(settings: AppSettings, apiKey: String) { saved = settings to apiKey }
 }
@@ -212,6 +220,83 @@ class ScreensTest {
         val state = UiState(screen = Screen.RemoteSetup, setup = SetupState(finished = true, warning = "This phone cannot reach it yet. Allow TCP port 8443."))
         rule.setContent { MobileOllamaTheme { RemoteSetupScreen(state, Recorder()) } }
         rule.onNodeWithText("Allow TCP port 8443.", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Done").assertIsDisplayed()
+    }
+
+    private val doMachine = machine.copy(id = "do1", name = "Cloud box", provider = "digitalocean", providerId = "77", monthlyUsd = 12.0)
+
+    private fun connected(creating: Boolean = false, finished: Boolean = false, log: List<String> = emptyList(), warning: String? = null) = UiState(
+        screen = Screen.DigitalOceanSetup,
+        digitalOcean = DigitalOceanState(
+            connected = true, hasSavedToken = true, creating = creating, finished = finished, log = log, warning = warning,
+            regions = listOf(DoRegion("nyc3", "New York 3", true), DoRegion("sfo3", "San Francisco 3", true)),
+            sizes = listOf(
+                DoSize("s-1vcpu-2gb", 2048, 1, 50, 12.0, 0.018, listOf("nyc3", "sfo3"), true),
+                DoSize("s-2vcpu-4gb", 4096, 2, 80, 24.0, 0.036, listOf("nyc3"), true),
+                DoSize("s-1vcpu-1gb", 1024, 1, 25, 6.0, 0.009, listOf("nyc3"), true),
+            ),
+        ),
+    )
+
+    @Test fun `settings offers both ways to add a machine and shows what a cloud machine costs`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { SettingsScreen(UiState(apiKey = "k", environments = listOf(doMachine)), rec) } }
+        rule.onNodeWithText("Create a DigitalOcean machine").performClick()
+        rule.onNodeWithText("Use my own server (SSH)").assertIsDisplayed()
+        rule.onNodeWithText("https://203.0.113.7:8443  ·  about \$12/month at DigitalOcean").assertIsDisplayed()
+        assertEquals(listOf("openDigitalOcean"), rec.calls)
+    }
+
+    @Test fun `a cloud machine is deleted only after an explicit confirmation that mentions the charges stopping`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { SettingsScreen(UiState(apiKey = "k", environments = listOf(doMachine)), rec) } }
+        rule.onNodeWithText("Delete").performClick()
+        assertTrue("nothing yet", rec.calls.isEmpty())
+        rule.onNodeWithText("its charges stop", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Only remove from this app").assertIsDisplayed()
+        rule.onNodeWithText("Delete machine").performClick()
+        assertEquals(listOf("deleteMachine:do1"), rec.calls)
+    }
+
+    @Test fun `without a token the screen asks for one with the permissions it needs`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { DigitalOceanSetupScreen(UiState(screen = Screen.DigitalOceanSetup), rec) } }
+        rule.onNodeWithText("droplet create, read and delete", substring = true).assertIsDisplayed()
+        rule.onNode(hasSetTextAction() and hasText("DigitalOcean API token")).performTextReplacement("dop_v1_abc")
+        rule.onNodeWithText("dop_v1_abc").assertDoesNotExist() // masked
+        rule.onNodeWithText("Connect").performClick()
+        assertEquals(listOf("connectDo:dop_v1_abc"), rec.calls)
+    }
+
+    @Test fun `choosing a size shows its price and creating needs a confirmation that states the cost`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { DigitalOceanSetupScreen(connected(), rec) } }
+        rule.onNodeWithText("1 vCPU, 2 GB RAM, 50 GB disk").assertIsDisplayed()
+        rule.onNodeWithText("\$12.00/month (\$0.018/hour)").assertIsDisplayed()
+        rule.onNodeWithText("2 vCPU, 4 GB RAM, 80 GB disk").performClick()
+        rule.onNodeWithText("Create machine (\$24/month)").performClick()
+        assertTrue("nothing is created before confirming", rec.created == null)
+        rule.onNodeWithText("DigitalOcean will charge your account", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Create").performClick()
+        assertEquals(Triple("mobile-ollama", "nyc3", "s-2vcpu-4gb"), rec.created)
+    }
+
+    @Test fun `sizes too small for builds are not offered`() {
+        rule.setContent { MobileOllamaTheme { DigitalOceanSetupScreen(connected(), Recorder()) } }
+        rule.onNodeWithText("1 vCPU, 1 GB RAM, 25 GB disk").assertDoesNotExist()
+    }
+
+    @Test fun `while creating there is progress and a way to cancel that deletes the machine`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { DigitalOceanSetupScreen(connected(creating = true, log = listOf("Creating the machine at DigitalOcean")), rec) } }
+        rule.onNodeWithText("Creating the machine at DigitalOcean").assertIsDisplayed()
+        rule.onNodeWithText("Cancel and delete the machine").performClick()
+        assertEquals(listOf("cancelDo"), rec.calls)
+    }
+
+    @Test fun `when it is done the person is told what to do next`() {
+        rule.setContent { MobileOllamaTheme { DigitalOceanSetupScreen(connected(finished = true), Recorder()) } }
+        rule.onNodeWithText("Done. The machine is ready", substring = true).assertIsDisplayed()
         rule.onNodeWithText("Done").assertIsDisplayed()
     }
 }

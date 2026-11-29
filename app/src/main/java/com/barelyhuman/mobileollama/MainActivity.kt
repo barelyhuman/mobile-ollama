@@ -14,6 +14,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.barelyhuman.mobileollama.ui.AppViewModel
 import com.barelyhuman.mobileollama.ui.ChatScreen
+import com.barelyhuman.mobileollama.ui.DigitalOceanSetupScreen
 import com.barelyhuman.mobileollama.ui.MobileOllamaTheme
 import com.barelyhuman.mobileollama.ui.RemoteSetupScreen
 import com.barelyhuman.mobileollama.ui.Screen
@@ -35,6 +36,7 @@ class MainActivity : ComponentActivity() {
                             Screen.Settings -> SettingsScreen(state, vm)
                             Screen.Chat -> ChatScreen(state, vm)
                             Screen.RemoteSetup -> RemoteSetupScreen(state, vm)
+                            Screen.DigitalOceanSetup -> DigitalOceanSetupScreen(state, vm)
                         }
                     }
                 }

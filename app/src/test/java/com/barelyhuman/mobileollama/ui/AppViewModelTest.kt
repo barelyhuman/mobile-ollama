@@ -18,6 +18,14 @@ import com.barelyhuman.mobileollama.bootstrap.RemoteShell
 import com.barelyhuman.mobileollama.bootstrap.SshAuth
 import com.barelyhuman.mobileollama.bootstrap.SshException
 import com.barelyhuman.mobileollama.bootstrap.SshTarget
+import com.barelyhuman.mobileollama.bootstrap.SshKeyMaterial
+import com.barelyhuman.mobileollama.bootstrap.digitalocean.DigitalOceanApi
+import com.barelyhuman.mobileollama.bootstrap.digitalocean.DigitalOceanException
+import com.barelyhuman.mobileollama.bootstrap.digitalocean.DoDroplet
+import com.barelyhuman.mobileollama.bootstrap.digitalocean.DoRegion
+import com.barelyhuman.mobileollama.bootstrap.digitalocean.DoSize
+import com.barelyhuman.mobileollama.bootstrap.digitalocean.DropletSetup
+import kotlinx.coroutines.yield
 import com.barelyhuman.mobileollama.data.Backend
 import com.barelyhuman.mobileollama.data.InMemoryRemoteEnvironmentStore
 import com.barelyhuman.mobileollama.data.RemoteEnvironment
@@ -68,6 +76,12 @@ class AppViewModelTest {
     private var toolboxHook: (RemoteEnvironment, String, String) -> RemoteToolbox = { env, token, ws -> RemoteToolbox(env.url, token, ws, env.certSha256.ifBlank { null }) }
     private var runner: RunnerServer? = null
     private var lastModel: ScriptedModel? = null
+    private val digitalOcean = FakeDigitalOcean()
+    private val doLogin = SshKeyMaterial.generate(2048)
+    private val doHost = SshKeyMaterial.generate(2048)
+    private var doMachine: RemoteShell? = null
+    private var virtualClock = 0L
+    private var slowSleep = false // a real, cancellable wait, for tests that must catch setup in the middle
 
     @After fun tearDown() { Dispatchers.resetMain(); runner?.stop() }
 
@@ -88,6 +102,20 @@ class AppViewModelTest {
             runnerDist = { "dist".toByteArray() },
             sshConnect = { t, a, c -> connectHook(t, a, c) },
             remoteToolbox = { env, token, ws -> toolboxHook(env, token, ws) },
+            digitalOcean = { token -> digitalOcean.also { it.tokens += token } },
+            dropletSetup = { api, dist ->
+                val keys = ArrayDeque(listOf(doLogin, doHost))
+                DropletSetup(
+                    api, dist,
+                    connect = { _, _, check ->
+                        if (!check.trust("203.0.113.77", HostKey("rsa-sha2-512", doHost.fingerprint))) throw SshException("Setup stopped: the server's host key was not trusted.")
+                        doMachine ?: throw SshException("no machine")
+                    },
+                    newKey = { keys.removeFirst() },
+                    sleep = { virtualClock += it; if (slowSleep) kotlinx.coroutines.delay(30_000) else yield() },
+                    now = { virtualClock },
+                )
+            },
         )
         return AppViewModel(deps, dispatcher, ioDispatcher = Dispatchers.IO)
     }
@@ -509,5 +537,186 @@ class AppViewModelTest {
         awaitUntil("stopped") { !vm.state.value.setup.running }
         assertEquals(Screen.Settings, vm.state.value.screen)
         assertTrue(machine.scripts.isEmpty() && environments.list().isEmpty())
+    }
+
+    // ---------- DigitalOcean ----------
+
+    private val doToken = "dop_v1_" + "a".repeat(40)
+    private fun reachableRunnerHook() { toolboxHook = { _, _, ws -> RemoteToolbox("http://127.0.0.1:${runner!!.boundPort}", runnerToken, ws) } }
+
+    @Test fun `connecting with a token loads regions and sizes and keeps the token`() = runTest {
+        val vm = newVm()
+        vm.openDigitalOcean()
+        assertFalse(vm.state.value.digitalOcean.hasSavedToken)
+        vm.connectDigitalOcean("  ")
+        assertTrue(vm.state.value.digitalOcean.error!!.contains("Paste"))
+        vm.connectDigitalOcean(" $doToken ")
+        awaitUntil("connected") { vm.state.value.digitalOcean.connected }
+        val d = vm.state.value.digitalOcean
+        assertEquals(listOf("New York 3", "San Francisco 3"), d.regions.map { it.name }) // sorted, unavailable ones dropped
+        assertEquals(3, d.sizes.size)
+        assertEquals(doToken, secrets.get(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET))
+        assertEquals(doToken, digitalOcean.tokens.last())
+    }
+
+    @Test fun `a rejected token is explained and not saved`() = runTest {
+        digitalOcean.listError = DigitalOceanException("DigitalOcean did not accept that token. Check that it is current and copied completely.", 401)
+        val vm = newVm()
+        vm.openDigitalOcean()
+        vm.connectDigitalOcean("wrong")
+        awaitUntil("error") { vm.state.value.digitalOcean.error != null }
+        assertTrue(vm.state.value.digitalOcean.error!!.contains("did not accept that token"))
+        assertFalse(vm.state.value.digitalOcean.connected)
+        assertNull(secrets.get(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET))
+    }
+
+    @Test fun `a saved token is used straight away and can be forgotten`() = runTest {
+        secrets.put(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET, doToken)
+        val vm = newVm()
+        vm.openDigitalOcean()
+        awaitUntil("connected") { vm.state.value.digitalOcean.connected }
+        assertTrue(vm.state.value.digitalOcean.hasSavedToken)
+        vm.forgetDigitalOceanToken()
+        assertNull(secrets.get(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET))
+        assertFalse(vm.state.value.digitalOcean.connected)
+    }
+
+    private fun readyToCreate(vm: AppViewModel, machine: RemoteShell? = FakeMachine(null)): Unit = runBlocking {
+        secrets.put(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET, doToken)
+        doMachine = machine
+        vm.openDigitalOcean()
+    }
+
+    @Test fun `creating a machine saves it with its provider details and keeps the droplet`() = runTest {
+        startRunner("ignored").also { environments.remove(it.id) }
+        reachableRunnerHook()
+        val vm = newVm()
+        readyToCreate(vm)
+        awaitUntil("connected") { vm.state.value.digitalOcean.connected }
+        vm.createDigitalOceanMachine("My Box!", "nyc3", "s-1vcpu-2gb")
+        awaitUntil("finished") { vm.state.value.digitalOcean.finished }
+        val d = vm.state.value.digitalOcean
+        assertNull(d.error); assertNull(d.warning)
+        assertEquals(listOf("my-box", "nyc3", "s-1vcpu-2gb", "ubuntu-24-04-x64"), digitalOcean.created)
+        val env = environments.list().single()
+        assertEquals("My Box!", env.name)
+        assertEquals("digitalocean", env.provider)
+        assertEquals("77", env.providerId)
+        assertEquals(12.0, env.monthlyUsd!!, 0.0)
+        assertEquals("https://203.0.113.77:8443", env.url)
+        assertTrue(env.isDigitalOcean)
+        assertTrue(secrets.get(env.tokenSecretName)!!.length == 64)
+        assertEquals("the account token is kept so the machine can be deleted later", doToken, secrets.get(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET))
+        assertTrue("a good setup keeps the droplet", digitalOcean.deleted.isEmpty())
+        assertEquals(listOf(env), vm.state.value.environments)
+    }
+
+    @Test fun `a failed setup deletes the droplet and tells the person`() = runTest {
+        val vm = newVm()
+        readyToCreate(vm, FakeMachine(null).apply { probe = "os=Alpine\nuid=1000\nuser=setup\napt=0\nsystemd=0\nsudo=1\n" })
+        awaitUntil("connected") { vm.state.value.digitalOcean.connected }
+        vm.createDigitalOceanMachine("box", "nyc3", "s-1vcpu-2gb")
+        awaitUntil("error") { vm.state.value.digitalOcean.error != null }
+        assertTrue(vm.state.value.digitalOcean.error!!, vm.state.value.digitalOcean.error!!.contains("deleted again, so it will not be billed"))
+        assertEquals(listOf(77L), digitalOcean.deleted)
+        assertTrue(environments.list().isEmpty())
+        assertFalse(vm.state.value.digitalOcean.creating)
+    }
+
+    @Test fun `cancelling while the machine starts deletes it`() = runTest {
+        val vm = newVm()
+        readyToCreate(vm)
+        awaitUntil("connected") { vm.state.value.digitalOcean.connected }
+        digitalOcean.polls = -1_000_000 // never becomes active
+        slowSleep = true               // so setup is genuinely parked waiting when we cancel
+        vm.createDigitalOceanMachine("box", "nyc3", "s-1vcpu-2gb")
+        awaitUntil("waiting") { digitalOcean.created != null && digitalOcean.polls > -1_000_000 }
+        assertTrue("still waiting, not finished on its own", digitalOcean.deleted.isEmpty() && vm.state.value.digitalOcean.creating)
+        vm.cancelDigitalOceanSetup()
+        awaitUntil("deleted") { digitalOcean.deleted.isNotEmpty() }
+        assertEquals(listOf(77L), digitalOcean.deleted)
+        assertFalse(vm.state.value.digitalOcean.creating)
+        assertTrue(environments.list().isEmpty())
+    }
+
+    private fun doEnvironment(): RemoteEnvironment {
+        val env = RemoteEnvironment("do-env", "Cloud box", "https://203.0.113.77:8443", "ab".repeat(32), "digitalocean", "77", 12.0)
+        environments.save(env); secrets.put(env.tokenSecretName, runnerToken)
+        return env
+    }
+
+    @Test fun `deleting a machine destroys the droplet and forgets it`() = runTest {
+        val env = doEnvironment()
+        secrets.put(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET, doToken)
+        val vm = newVm()
+        vm.deleteMachine(env.id)
+        awaitUntil("deleted") { vm.state.value.environments.isEmpty() }
+        assertEquals(listOf(77L), digitalOcean.deleted)
+        assertNull(secrets.get(env.tokenSecretName))
+        assertTrue(vm.state.value.environmentMessage!!.contains("will not be billed any more"))
+    }
+
+    @Test fun `if the droplet cannot be deleted the machine stays listed and the person is told how to stop the charges`() = runTest {
+        val env = doEnvironment()
+        secrets.put(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET, doToken)
+        digitalOcean.deleteError = DigitalOceanException("That token is not allowed to do this.", 403)
+        val vm = newVm()
+        vm.deleteMachine(env.id)
+        awaitUntil("message") { vm.state.value.environmentMessage?.contains("was not deleted") == true }
+        assertEquals(listOf(env), environments.list())
+        assertTrue(vm.state.value.environmentMessage!!, vm.state.value.environmentMessage!!.contains("delete droplet 77"))
+    }
+
+    @Test fun `deleting without the account token explains what to do and changes nothing`() = runTest {
+        val env = doEnvironment()
+        val vm = newVm()
+        vm.deleteMachine(env.id)
+        assertTrue(vm.state.value.environmentMessage!!.contains("delete droplet 77"))
+        assertTrue(digitalOcean.deleted.isEmpty())
+        assertEquals(listOf(env), environments.list())
+    }
+
+    @Test fun `removing a digitalocean machine from the app warns that it keeps billing`() = runTest {
+        val env = doEnvironment()
+        val vm = newVm()
+        vm.removeEnvironment(env.id)
+        assertTrue(vm.state.value.environmentMessage!!, vm.state.value.environmentMessage!!.contains("still billed"))
+        assertTrue(digitalOcean.deleted.isEmpty())
+    }
+
+    @Test fun `deleting an ordinary machine only removes it from the app`() = runTest {
+        val env = startRunner("Own box")
+        val vm = newVm()
+        vm.deleteMachine(env.id)
+        assertTrue(vm.state.value.environments.isEmpty())
+        assertTrue(digitalOcean.deleted.isEmpty())
+    }
+}
+
+private class FakeDigitalOcean : DigitalOceanApi {
+    var listError: DigitalOceanException? = null
+    var deleteError: Exception? = null
+    var created: List<String>? = null
+    val deleted = mutableListOf<Long>()
+    val tokens = mutableListOf<String>()
+    var polls = 0
+
+    override suspend fun regions(): List<DoRegion> {
+        listError?.let { throw it }
+        return listOf(DoRegion("sfo3", "San Francisco 3", true), DoRegion("nyc3", "New York 3", true), DoRegion("gone1", "Gone", false))
+    }
+    override suspend fun sizes(): List<DoSize> = listOf(
+        DoSize("s-1vcpu-1gb", 1024, 1, 25, 6.0, 0.009, listOf("nyc3"), true),
+        DoSize("s-1vcpu-2gb", 2048, 1, 50, 12.0, 0.018, listOf("nyc3", "sfo3"), true),
+        DoSize("s-2vcpu-4gb", 4096, 2, 80, 24.0, 0.036, listOf("nyc3"), true),
+    )
+    override suspend fun createDroplet(name: String, region: String, size: String, image: String, userData: String): DoDroplet {
+        created = listOf(name, region, size, image)
+        return DoDroplet(77, name, "new", null)
+    }
+    override suspend fun droplet(id: Long): DoDroplet = if (++polls < 2) DoDroplet(id, "x", "new", null) else DoDroplet(id, "x", "active", "203.0.113.77")
+    override suspend fun deleteDroplet(id: Long) {
+        deleted += id
+        deleteError?.let { throw it }
     }
 }

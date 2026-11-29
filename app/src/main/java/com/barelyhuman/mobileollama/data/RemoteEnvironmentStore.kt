@@ -13,8 +13,20 @@ data class RemoteEnvironment(
     val url: String,
     /** SHA-256 of the runner's certificate, read over SSH during setup. Empty only for plain-http test servers. */
     val certSha256: String,
+    /** "digitalocean" when the app created the machine (and so can delete it), otherwise null. */
+    val provider: String? = null,
+    /** The provider's id for the machine, e.g. the droplet id. */
+    val providerId: String? = null,
+    val monthlyUsd: Double? = null,
 ) {
     val tokenSecretName: String get() = "remote-token:$id"
+    val isDigitalOcean: Boolean get() = provider == DIGITALOCEAN && providerId != null
+
+    companion object {
+        const val DIGITALOCEAN = "digitalocean"
+        /** The account token used to create and delete machines. Stored encrypted like any other key. */
+        const val DIGITALOCEAN_TOKEN_SECRET = "digitalocean-token"
+    }
 }
 
 interface RemoteEnvironmentStore {
