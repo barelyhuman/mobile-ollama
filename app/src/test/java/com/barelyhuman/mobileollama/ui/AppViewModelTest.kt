@@ -69,7 +69,8 @@ class AppViewModelTest {
     private lateinit var appLog: AppLog
 
     @Before fun stores() {
-        threads = FileThreadStore(File(tmp.root, "threads"))
+        var tick = 1_000L // distinct, increasing times: two threads made in the same millisecond have no defined order
+        threads = FileThreadStore(File(tmp.root, "threads"), clock = { tick++ })
         settings = InMemorySettingsStore(AppSettings(defaultModel = "test-model"))
         secrets = InMemorySecretStore().also { it.put(cloud.secretName, "k") }
         appLog = AppLog(File(tmp.root, "logs/app.log"), knownSecrets = { listOfNotNull(secrets.get(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET)) })

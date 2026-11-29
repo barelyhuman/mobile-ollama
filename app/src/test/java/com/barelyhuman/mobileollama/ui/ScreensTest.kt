@@ -441,11 +441,13 @@ class ScreensTest {
         rule.onNodeWithText("Rename thread").assertDoesNotExist()
     }
 
-    @Test fun `the name field limits length and keeps to one line`() {
-        rule.setContent { MobileOllamaTheme { ThreadListScreen(UiState(apiKey = "k", threads = listOf(thread)), Recorder()) } }
+    @Test fun `a very long name is cut to 80 characters when saved`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { ThreadListScreen(UiState(apiKey = "k", threads = listOf(thread)), rec) } }
         rule.onNodeWithText("Rename").performClick()
         rule.onNode(hasSetTextAction()).performTextReplacement("x".repeat(150))
-        assertEquals(80, editableText().length)
+        rule.onNodeWithText("Save").performClick()
+        assertEquals(listOf("rename:t1:" + "x".repeat(80)), rec.calls)
     }
 
     @Test fun `tapping the title inside a chat renames that thread`() {

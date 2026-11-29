@@ -79,14 +79,14 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier) {
 fun RenameDialog(current: String, onSave: (String) -> Unit, onCancel: () -> Unit) {
     var value by remember { mutableStateOf(TextFieldValue(current, TextRange(0, current.length))) }
     val focus = remember { FocusRequester() }
-    val save = { if (value.text.isNotBlank()) onSave(value.text) }
+    val save = { if (value.text.isNotBlank()) onSave(value.text.take(MAX_TITLE)) }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     AlertDialog(
         onDismissRequest = onCancel,
         title = { Text("Rename thread") },
         text = {
             OutlinedTextField(
-                value = value, onValueChange = { value = it.copy(text = it.text.replace("\n", " ").take(MAX_TITLE)) },
+                value = value, onValueChange = { value = it }, // not rewritten while typing: the name is tidied when saved
                 singleLine = true, shape = Rounded, modifier = Modifier.fillMaxWidth().focusRequester(focus),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { save() }),
             )

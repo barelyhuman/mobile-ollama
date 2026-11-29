@@ -52,6 +52,8 @@ android {
             // shared CI machines (HTTP 429), so fetch it from Google's mirror of Maven Central instead.
             it.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
             it.systemProperty("robolectric.dependency.repo.id", "central-mirror")
+            // Compose UI tests under Robolectric are memory hungry and the suite is large; the 512 MB default ran out.
+            it.maxHeapSize = "2g"
         }
     }
     lint {
