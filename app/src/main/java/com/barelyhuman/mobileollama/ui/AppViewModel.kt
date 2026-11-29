@@ -130,6 +130,8 @@ class AppDeps(
 /** The runner program inside the APK. See app/build.gradle.kts for why it is not named *.gz. */
 const val RUNNER_ASSET = "runner-dist.bin"
 
+const val MAX_TITLE = 80
+
 private const val DEFAULT_TITLE = "New thread"
 
 class AppViewModel(
@@ -245,6 +247,20 @@ class AppViewModel(
         if (activeThread == id) closeChat()
         deps.threads.delete(id)
         _state.update { it.copy(threads = deps.threads.list()) }
+    }
+
+    override fun renameThread(id: String, title: String) {
+        // One line, trimmed, and not absurdly long. A blank name is ignored rather than erasing the title.
+        val clean = title.lines().joinToString(" ") { it.trim() }.replace(Regex("\\s+"), " ").trim().take(MAX_TITLE)
+        if (clean.isEmpty() || deps.threads.meta(id) == null) return
+        deps.threads.setTitle(id, clean)
+        log("thread", "renamed thread $id")
+        _state.update { st ->
+            st.copy(
+                threads = deps.threads.list(),
+                chat = st.chat?.let { if (it.threadId == id) it.copy(title = clean) else it },
+            )
+        }
     }
 
     override fun clearNotes() {
@@ -599,9 +615,11 @@ class AppViewModel(
         if (text.isBlank() || s.running) return
         val id = chat.threadId
         val settings = s.settings
+        val firstMessage = history.none { it.role == "user" }
         val user = Message.user(text.trim())
         persist(id, user)
-        if (chat.title == DEFAULT_TITLE) {
+        // Only the first message names a thread, and only if it still has the placeholder name.
+        if (firstMessage && chat.title == DEFAULT_TITLE) {
             val title = titleFrom(text)
             deps.threads.setTitle(id, title)
             updateChat { it.copy(title = title) }

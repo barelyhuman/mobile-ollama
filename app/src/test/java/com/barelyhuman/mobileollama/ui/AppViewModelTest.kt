@@ -285,6 +285,93 @@ class AppViewModelTest {
         assertNull(threads.meta(id))
     }
 
+    // ---------- renaming threads ----------
+
+    private fun TestScope.threadWithMessage(vm: AppViewModel, text: String): String {
+        vm.newThread()
+        val id = vm.state.value.chat!!.threadId
+        scripts += listOf(Message.assistant("ok"))
+        vm.send(text)
+        return id
+    }
+
+    @Test fun `a thread can be renamed from the list and the name is saved`() = runTest {
+        val vm = newVm()
+        vm.newThread()
+        val id = vm.state.value.chat!!.threadId
+        vm.closeChat()
+        vm.renameThread(id, "  My   project \n")
+        assertEquals("My project", threads.meta(id)!!.title)
+        assertEquals("My project", vm.state.value.threads.single().title)
+        assertEquals("My project", newVm().state.value.threads.single().title) // survives a restart
+    }
+
+    @Test fun `renaming the open chat updates its header at once`() = runTest {
+        val vm = newVm()
+        vm.newThread()
+        val id = vm.state.value.chat!!.threadId
+        vm.renameThread(id, "Release plan")
+        assertEquals("Release plan", vm.state.value.chat!!.title)
+        assertEquals("Release plan", threads.meta(id)!!.title)
+    }
+
+    @Test fun `a blank name, an unknown thread and renaming another thread change nothing`() = runTest {
+        val vm = newVm()
+        vm.newThread()
+        val a = vm.state.value.chat!!.threadId
+        vm.renameThread(a, "Keep me")
+        vm.renameThread(a, "   \n ")
+        vm.renameThread("no-such-thread", "x")
+        assertEquals("Keep me", threads.meta(a)!!.title)
+        vm.closeChat(); vm.newThread()
+        val b = vm.state.value.chat!!.threadId
+        vm.renameThread(a, "Only A changes")
+        assertEquals("the open chat is B, so its title is untouched", "New thread", vm.state.value.chat!!.title)
+        assertEquals("Only A changes", threads.meta(a)!!.title)
+        assertEquals("New thread", threads.meta(b)!!.title)
+    }
+
+    @Test fun `names are one line and at most 80 characters`() = runTest {
+        val vm = newVm()
+        vm.newThread()
+        val id = vm.state.value.chat!!.threadId
+        vm.renameThread(id, "x".repeat(200))
+        assertEquals(80, threads.meta(id)!!.title.length)
+    }
+
+    @Test fun `a name you chose is never replaced by the first message`() = runTest {
+        val vm = newVm()
+        vm.newThread()
+        val id = vm.state.value.chat!!.threadId
+        vm.renameThread(id, "Release plan")
+        scripts += listOf(Message.assistant("ok"))
+        vm.send("fix the typo in notes.txt")
+        advanceUntilIdle()
+        assertEquals("Release plan", threads.meta(id)!!.title)
+        assertEquals("Release plan", vm.state.value.chat!!.title)
+    }
+
+    @Test fun `an unnamed thread is named after its first message only, and a later rename sticks`() = runTest {
+        val vm = newVm()
+        val id = threadWithMessage(vm, "fix the typo in notes.txt")
+        advanceUntilIdle()
+        assertEquals("fix the typo in notes.txt", threads.meta(id)!!.title)
+        vm.renameThread(id, "Typos")
+        scripts += listOf(Message.assistant("ok again"))
+        vm.send("and one more thing")
+        advanceUntilIdle()
+        assertEquals("Typos", threads.meta(id)!!.title)
+    }
+
+    @Test fun `renaming does not move a thread in the list`() = runTest {
+        val vm = newVm()
+        vm.newThread(); val a = vm.state.value.chat!!.threadId; vm.closeChat()
+        vm.newThread(); val b = vm.state.value.chat!!.threadId; vm.closeChat()
+        assertEquals(listOf(b, a), vm.state.value.threads.map { it.id })
+        vm.renameThread(a, "Older but renamed")
+        assertEquals(listOf(b, a), vm.state.value.threads.map { it.id })
+    }
+
     // ---------- remote workspaces ----------
 
     /** Real threads do the SSH and HTTP work, so wait on real time while letting the test scheduler run. */

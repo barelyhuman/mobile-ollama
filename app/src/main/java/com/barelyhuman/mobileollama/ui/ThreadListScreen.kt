@@ -47,6 +47,7 @@ private val timeFormat = DateTimeFormatter.ofPattern("MMM d, HH:mm").withZone(Zo
 @Composable
 fun ThreadListScreen(state: UiState, actions: AppActions) {
     var confirmDelete by remember { mutableStateOf<ThreadMeta?>(null) }
+    var renaming by remember { mutableStateOf<ThreadMeta?>(null) }
 
     Column(Modifier.fillMaxSize()) {
         Header("Threads", state.settings.baseUrl.substringAfter("://")) {
@@ -134,6 +135,12 @@ fun ThreadListScreen(state: UiState, actions: AppActions) {
                                 )
                             }
                             Text(
+                                "Rename",
+                                Modifier.clickable { renaming = thread }.padding(12.dp),
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
                                 "Delete",
                                 Modifier.clickable { confirmDelete = thread }.padding(12.dp),
                                 fontSize = 13.sp,
@@ -144,6 +151,14 @@ fun ThreadListScreen(state: UiState, actions: AppActions) {
                 }
             }
         }
+    }
+
+    renaming?.let { thread ->
+        RenameDialog(
+            current = thread.title,
+            onSave = { actions.renameThread(thread.id, it); renaming = null },
+            onCancel = { renaming = null },
+        )
     }
 
     confirmDelete?.let { thread ->

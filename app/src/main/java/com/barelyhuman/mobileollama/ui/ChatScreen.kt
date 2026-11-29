@@ -44,6 +44,7 @@ fun ChatScreen(state: UiState, actions: AppActions) {
     BackHandler(onBack = actions::closeChat)
     var input by rememberSaveable { mutableStateOf("") }
     var showNotes by rememberSaveable { mutableStateOf(false) }
+    var renaming by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     val lastLength = (chat.items.lastOrNull() as? ChatItem.Assistant)?.text?.length
@@ -52,7 +53,7 @@ fun ChatScreen(state: UiState, actions: AppActions) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        Header(chat.title, "${chat.model} · ${chat.workspaceLabel}") {
+        Header(chat.title, "${chat.model} · ${chat.workspaceLabel}", onTitleClick = { renaming = true }) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     if (chat.notes.isBlank()) "Notes" else "Notes ●",
@@ -121,6 +122,14 @@ fun ChatScreen(state: UiState, actions: AppActions) {
                 ) { Text("Send") }
             }
         }
+    }
+
+    if (renaming) {
+        RenameDialog(
+            current = chat.title,
+            onSave = { actions.renameThread(chat.threadId, it); renaming = false },
+            onCancel = { renaming = false },
+        )
     }
 
     if (showNotes) {

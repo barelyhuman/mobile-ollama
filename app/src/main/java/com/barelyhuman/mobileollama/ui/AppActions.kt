@@ -11,6 +11,7 @@ interface AppActions {
     fun dismissModelPicker() {}
     fun openThread(id: String) {}
     fun deleteThread(id: String) {}
+    fun renameThread(id: String, title: String) {}
     fun closeChat() {}
     fun openSettings() {}
     fun closeSettings() {}

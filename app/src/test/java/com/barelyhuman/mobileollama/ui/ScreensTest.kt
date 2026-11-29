@@ -1,7 +1,10 @@
 package com.barelyhuman.mobileollama.ui
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -41,6 +44,7 @@ private class Recorder : AppActions {
     override fun openRemoteSetup() { calls += "openRemoteSetup" }
     override fun testEnvironment(id: String) { calls += "test:$id" }
     override fun removeEnvironment(id: String) { calls += "remove:$id" }
+    override fun renameThread(id: String, title: String) { calls += "rename:$id:$title" }
     override fun openDigitalOcean() { calls += "openDigitalOcean" }
     override fun connectDigitalOcean(token: String) { calls += "connectDo:$token" }
     override fun deleteMachine(id: String) { calls += "deleteMachine:$id" }
@@ -380,6 +384,8 @@ class ScreensTest {
     @Test @org.robolectric.annotation.Config(sdk = [34], qualifiers = "w411dp-h640dp-xxhdpi")
     fun `the delete machine dialog stacks three equal full-width buttons that all fit on a short screen`() {
         rule.setContent { MobileOllamaTheme { SettingsScreen(UiState(apiKey = "k", environments = listOf(doMachine)), Recorder()) } }
+        // on a short screen the machine's row is below the fold, so scroll to it like a person would
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Delete"))
         rule.onNodeWithText("Delete").performClick() // the link on the machine's row
         val labels = listOf("Delete machine", "Only remove from this app", "Keep it")
         labels.forEach { rule.onNodeWithText(it).assertIsDisplayed() } // none is clipped off the dialog
@@ -405,6 +411,56 @@ class ScreensTest {
         rule.onNodeWithText("Delete").performClick()
         rule.onNodeWithText("Only remove from this app").performClick()
         assertEquals(listOf("remove:do1"), rec.calls)
+    }
+
+    // ---- renaming threads ----
+
+    private fun editableText(): String =
+        rule.onNode(hasSetTextAction()).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text
+
+    @Test fun `a thread on the list can be renamed, starting from its current name`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { ThreadListScreen(UiState(apiKey = "k", threads = listOf(thread)), rec) } }
+        rule.onNodeWithText("Rename").performClick()
+        rule.onNodeWithText("Rename thread").assertIsDisplayed()
+        assertEquals("Fix the typo", editableText())
+        rule.onNode(hasSetTextAction()).performTextReplacement("Release plan")
+        rule.onNodeWithText("Save").performClick()
+        assertEquals(listOf("rename:t1:Release plan"), rec.calls)
+        rule.onNodeWithText("Rename thread").assertDoesNotExist()
+    }
+
+    @Test fun `a blank name cannot be saved and cancel changes nothing`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { ThreadListScreen(UiState(apiKey = "k", threads = listOf(thread)), rec) } }
+        rule.onNodeWithText("Rename").performClick()
+        rule.onNode(hasSetTextAction()).performTextReplacement("   ")
+        rule.onNodeWithText("Save").assertIsNotEnabled()
+        rule.onNodeWithText("Cancel").performClick()
+        assertTrue(rec.calls.isEmpty())
+        rule.onNodeWithText("Rename thread").assertDoesNotExist()
+    }
+
+    @Test fun `the name field limits length and keeps to one line`() {
+        rule.setContent { MobileOllamaTheme { ThreadListScreen(UiState(apiKey = "k", threads = listOf(thread)), Recorder()) } }
+        rule.onNodeWithText("Rename").performClick()
+        rule.onNode(hasSetTextAction()).performTextReplacement("x".repeat(150))
+        assertEquals(80, editableText().length)
+    }
+
+    @Test fun `tapping the title inside a chat renames that thread`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { ChatScreen(chatState(), rec) } }
+        rule.onNodeWithContentDescription("Rename thread").performClick()
+        assertEquals("Fix the typo", editableText())
+        rule.onNode(hasSetTextAction()).performTextReplacement("Typos")
+        rule.onNodeWithText("Save").performClick()
+        assertEquals(listOf("rename:t1:Typos"), rec.calls)
+    }
+
+    @Test fun `other screens have no rename icon in their header`() {
+        rule.setContent { MobileOllamaTheme { SettingsScreen(UiState(apiKey = "k"), Recorder()) } }
+        rule.onNodeWithContentDescription("Rename thread").assertDoesNotExist()
     }
 }
 

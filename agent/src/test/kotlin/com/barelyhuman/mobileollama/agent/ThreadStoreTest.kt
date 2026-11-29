@@ -111,5 +111,23 @@ class ThreadStoreTest {
         File(tmp.root, "threads/$id/thread.json").writeText("""{"id":"$id","title":"Old","model":"m","baseUrl":"u","createdAt":1,"updatedAt":2}""")
         assertEquals("device", s.meta(id)!!.workspace)
     }
+
+    @Test fun `renaming keeps a thread where it is in the list and does not count as activity`() {
+        val s = store()
+        val a = s.create("m", "u", "A")
+        val b = s.create("m", "u", "B")
+        val before = s.meta(a.id)!!.updatedAt
+        s.setTitle(a.id, "Renamed")
+        assertEquals(before, s.meta(a.id)!!.updatedAt)
+        assertEquals(listOf("B", "Renamed"), s.list().map { it.title })
+        assertEquals(b.id, s.list().first().id)
+    }
+
+    @Test fun `a renamed thread keeps its name after the store is reopened`() {
+        val s = store()
+        val t = s.create("m", "u", "Old")
+        s.setTitle(t.id, "New name")
+        assertEquals("New name", FileThreadStore(File(tmp.root, "threads")).meta(t.id)!!.title)
+    }
 }
 
