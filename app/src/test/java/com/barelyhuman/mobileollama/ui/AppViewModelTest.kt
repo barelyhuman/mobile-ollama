@@ -36,6 +36,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.junit.Assert.fail
 import org.junit.After
+import org.junit.Before
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -56,6 +57,12 @@ class AppViewModelTest {
     private lateinit var threads: FileThreadStore
     private lateinit var settings: InMemorySettingsStore
     private lateinit var secrets: InMemorySecretStore
+
+    @Before fun stores() {
+        threads = FileThreadStore(File(tmp.root, "threads"))
+        settings = InMemorySettingsStore(AppSettings(defaultModel = "test-model"))
+        secrets = InMemorySecretStore().also { it.put(cloud.secretName, "k") }
+    }
     private val environments = InMemoryRemoteEnvironmentStore()
     private var connectHook: (SshTarget, SshAuth, HostKeyCheck) -> RemoteShell = { _, _, _ -> throw SshException("no machine") }
     private var toolboxHook: (RemoteEnvironment, String, String) -> RemoteToolbox = { env, token, ws -> RemoteToolbox(env.url, token, ws, env.certSha256.ifBlank { null }) }
@@ -64,16 +71,15 @@ class AppViewModelTest {
 
     @After fun tearDown() { Dispatchers.resetMain(); runner?.stop() }
 
-    /** Builds a ViewModel on a fresh app, or on the same stores as before (a "restart") when called again. */
-    private fun TestScope.newVm(
-        withKey: Boolean = true,
-        initial: AppSettings = AppSettings(defaultModel = "test-model"),
-    ): AppViewModel {
+    /**
+     * Builds a ViewModel on the shared stores, so calling it again is a "restart". Pass [withKey] or [initial]
+     * only to change the starting state; leaving them out keeps whatever the test saved.
+     */
+    private fun TestScope.newVm(withKey: Boolean? = null, initial: AppSettings? = null): AppViewModel {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
-        if (!::threads.isInitialized) threads = FileThreadStore(File(tmp.root, "threads"))
-        if (!::settings.isInitialized) settings = InMemorySettingsStore(initial)
-        if (!::secrets.isInitialized) secrets = InMemorySecretStore().also { if (withKey) it.put(cloud.secretName, "k") }
+        if (withKey == false) secrets.put(cloud.secretName, null)
+        if (initial != null) settings.save(initial)
         val deps = AppDeps(
             threads = threads, settings = settings, secrets = secrets,
             modelFactory = { _, _, _ -> ScriptedModel(scripts.removeFirst()).also { lastModel = it } as ModelClient },
