@@ -25,7 +25,14 @@ jobs:
       # Also validates gradle-wrapper.jar against Gradle's published checksums.
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Unit tests
+      - name: Agent unit tests
+        run: ./gradlew :agent:test
+
+      # Replays each eval scenario's ideal script through the real loop and tools. Must pass 100%.
+      - name: Scripted eval gate
+        run: ./gradlew :agent:run
+
+      - name: App unit tests
         run: ./gradlew testDebugUnitTest
 
       - name: Lint
@@ -42,6 +49,8 @@ jobs:
           path: |
             app/build/reports/
             app/build/test-results/
+            agent/build/reports/
+            agent/build/test-results/
           if-no-files-found: ignore
 
       - name: Upload debug APK
