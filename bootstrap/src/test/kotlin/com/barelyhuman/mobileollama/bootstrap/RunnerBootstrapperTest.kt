@@ -166,4 +166,13 @@ class RunnerBootstrapperTest {
     @Test fun `low ports are refused`() {
         try { RunnerBootstrapper(dist, RunnerInstall(port = 22)).run(FakeMachine(), "h"); fail() } catch (_: IllegalArgumentException) {}
     }
+
+    @Test fun `package installation waits for the dpkg lock and retries transient failures`() {
+        val m = FakeMachine()
+        RunnerBootstrapper(dist).run(m, "h.example")
+        val install = m.execs.single { it.script.contains("apt-get") }.script
+        assertTrue(install, install.contains("DPkg::Lock::Timeout=300") && install.contains("Acquire::Retries=5") && install.contains("for attempt in 1 2 3"))
+        assertTrue(install.contains("openjdk-17-jre-headless") && install.contains("git") && install.contains("python3"))
+    }
 }
+

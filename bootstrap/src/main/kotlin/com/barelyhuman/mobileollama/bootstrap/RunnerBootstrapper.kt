@@ -164,10 +164,19 @@ class RunnerBootstrapper(
             echo "sudo=$(sudo -n true >/dev/null 2>&1 && echo 1 || echo 0)"
         """.trimIndent()
 
+        // Fresh machines often run unattended upgrades (holding the dpkg lock) and mirrors drop connections,
+        // so wait for the lock, let apt retry downloads, and retry the whole install a few times.
         private val INSTALL_PACKAGES = """
             export DEBIAN_FRONTEND=noninteractive
-            apt-get update -qq
-            apt-get install -y -qq openjdk-17-jre-headless git python3 python3-pip python3-venv build-essential curl ca-certificates openssl ripgrep jq unzip
+            APT="apt-get -o Acquire::Retries=5 -o DPkg::Lock::Timeout=300 -qq"
+            for attempt in 1 2 3; do
+              if ${'$'}APT update && ${'$'}APT install -y --fix-missing openjdk-17-jre-headless git python3 python3-pip python3-venv build-essential curl ca-certificates openssl ripgrep jq unzip; then
+                exit 0
+              fi
+              echo "package install failed (attempt ${'$'}attempt of 3)" >&2
+              sleep 10
+            done
+            exit 1
         """.trimIndent()
 
         private val CREATE_USER = """
