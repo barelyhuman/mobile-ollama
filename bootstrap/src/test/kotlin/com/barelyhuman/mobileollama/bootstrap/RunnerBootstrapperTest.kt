@@ -124,7 +124,7 @@ class RunnerBootstrapperTest {
     }
 
     @Test fun `a failing step reports what failed and the end of its output`() {
-        val m = FakeMachine(failOn = "apt-get install", failOutput = (1..30).joinToString("\n") { "line $it" })
+        val m = FakeMachine(failOn = "--fix-missing", failOutput = (1..30).joinToString("\n") { "line $it" })
         try { RunnerBootstrapper(dist).run(m, "h"); fail() } catch (e: BootstrapException) {
             assertTrue(e.message, e.message!!.startsWith("Could not install packages (exit 1)."))
             assertTrue(e.message!!.contains("line 30") && !e.message!!.contains("line 5\n"))
@@ -170,7 +170,7 @@ class RunnerBootstrapperTest {
     @Test fun `package installation waits for the dpkg lock and retries transient failures`() {
         val m = FakeMachine()
         RunnerBootstrapper(dist).run(m, "h.example")
-        val install = m.execs.single { it.script.contains("apt-get") }.script
+        val install = m.execs.single { it.script.contains("DPkg::Lock::Timeout") }.script
         assertTrue(install, install.contains("DPkg::Lock::Timeout=300") && install.contains("Acquire::Retries=5") && install.contains("for attempt in 1 2 3"))
         assertTrue(install.contains("openjdk-17-jre-headless") && install.contains("git") && install.contains("python3"))
     }
