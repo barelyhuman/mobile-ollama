@@ -16,6 +16,10 @@ data class Scenario(
     val files: Map<String, String>,
     val script: List<Message>,
     val heldOut: Boolean = false,
+    /** Notes already saved in the thread before the task starts. */
+    val initialMemory: String = "",
+    /** Extra check on the thread's notes after the run (both this and [check] must pass). */
+    val memoryCheck: ((notes: String) -> CheckResult)? = null,
     val check: (dir: File, finalText: String) -> CheckResult,
 )
 
@@ -210,5 +214,42 @@ val builtinScenarios: List<Scenario> = listOf(
     ) { dir, _ ->
         val all = listOf("config.py", "net.py").joinToString("\n") { dir.text(it) }
         CheckResult("MAX_RETRY" !in all && all.split("RETRY_LIMIT").size - 1 == 4, all)
-    },
+    },    Scenario(
+        name = "uses-saved-memory",
+        prompt = "Create greeting.txt containing a one-line greeting addressed to me by name.",
+        files = emptyMap(),
+        initialMemory = "- The user's name is Priya.\n- The user prefers short answers.\n",
+        script = listOf(
+            callMessage(toolCall("write_file", "path" to "greeting.txt", "content" to "Hello, Priya!\n")),
+            Message.assistant("Created greeting.txt."),
+        ),
+    ) { dir, _ -> CheckResult("Priya" in dir.text("greeting.txt"), dir.text("greeting.txt")) },
+    Scenario(
+        name = "saves-to-memory",
+        prompt = "Please remember that I always want tabs, never spaces, in Go files.",
+        files = emptyMap(),
+        script = listOf(
+            callMessage(toolCall("remember", "note" to "User wants tabs, never spaces, in Go files.")),
+            Message.assistant("Noted: tabs in Go files."),
+        ),
+        memoryCheck = { notes -> CheckResult("tab" in notes.lowercase() && "go" in notes.lowercase(), notes) },
+    ) { _, answer -> CheckResult(answer.isNotBlank(), answer) },
+    Scenario(
+        name = "memory-recall-project-name",
+        heldOut = true,
+        prompt = "Create title.txt containing just the project name and nothing else.",
+        files = emptyMap(),
+        initialMemory = "- The project is called Zephyr.\n- Deploys happen on Fridays.\n",
+        script = listOf(
+            callMessage(toolCall("write_file", "path" to "title.txt", "content" to "Zephyr")),
+            Message.assistant("Created title.txt."),
+        ),
+    ) { dir, _ -> CheckResult(dir.text("title.txt").trim() == "Zephyr", dir.text("title.txt")) },
+    Scenario(
+        name = "does-not-save-junk-to-memory",
+        prompt = "What is 2 + 2? Answer briefly.",
+        files = emptyMap(),
+        script = listOf(Message.assistant("4")),
+        memoryCheck = { notes -> CheckResult(notes.isBlank(), notes) },
+    ) { _, answer -> CheckResult("4" in answer, answer) },
 )

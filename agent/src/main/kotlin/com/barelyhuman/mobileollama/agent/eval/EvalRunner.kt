@@ -5,12 +5,14 @@ import com.barelyhuman.mobileollama.agent.AgentEvent
 import com.barelyhuman.mobileollama.agent.AgentLoop
 import com.barelyhuman.mobileollama.agent.Approver
 import com.barelyhuman.mobileollama.agent.DefaultPrompt
+import com.barelyhuman.mobileollama.agent.InMemoryMemory
 import com.barelyhuman.mobileollama.agent.Message
 import com.barelyhuman.mobileollama.agent.ModelClient
 import com.barelyhuman.mobileollama.agent.PermissionPolicy
 import com.barelyhuman.mobileollama.agent.ToolRegistry
 import com.barelyhuman.mobileollama.agent.Workspace
 import com.barelyhuman.mobileollama.agent.fileTools
+import com.barelyhuman.mobileollama.agent.memoryTools
 import kotlinx.serialization.Serializable
 import java.io.File
 import java.nio.file.Files
@@ -33,12 +35,17 @@ data class EvalRecord(
 )
 
 object EvalRunner {
-    suspend fun run(scenario: Scenario, model: ModelClient, modelName: String, config: (String) -> AgentConfig = ::defaultConfig): EvalRecord {
+    suspend fun run(scenario: Scenario, model: ModelClient, modelName: String): EvalRecord {
         val dir = Files.createTempDirectory("eval-${scenario.name}-").toFile()
         try {
             for ((path, content) in scenario.files) File(dir, path).apply { parentFile.mkdirs(); writeText(content) }
             val ws = Workspace(dir)
-            val loop = AgentLoop(model, ToolRegistry(fileTools(ws)), PermissionPolicy(Approver.AllowAll), config("workspace"))
+            val memory = InMemoryMemory(scenario.initialMemory)
+            val config = AgentConfig(
+                systemPrompt = DefaultPrompt.build("workspace", memory.read()),
+                systemPromptProvider = { DefaultPrompt.build("workspace", memory.read()) },
+            )
+            val loop = AgentLoop(model, ToolRegistry(fileTools(ws) + memoryTools(memory)), PermissionPolicy(Approver.AllowAll), config)
             var calls = 0
             var errors = 0
             var tokens = 0
@@ -51,7 +58,12 @@ object EvalRunner {
                 }
             }
             val answer = result.messages.lastOrNull { it.role == "assistant" }?.content.orEmpty()
-            val check = scenario.check(dir, answer)
+            val taskCheck = scenario.check(dir, answer)
+            val memoryCheck = scenario.memoryCheck?.invoke(memory.read())
+            val check = CheckResult(
+                taskCheck.passed && (memoryCheck?.passed ?: true),
+                if (memoryCheck != null && !memoryCheck.passed) "notes: ${memoryCheck.detail}" else taskCheck.detail,
+            )
             return EvalRecord(
                 scenario = scenario.name, model = modelName, heldOut = scenario.heldOut,
                 passed = check.passed && result.error == null,
@@ -65,5 +77,4 @@ object EvalRunner {
         }
     }
 
-    fun defaultConfig(workspaceName: String) = AgentConfig(DefaultPrompt.build(workspaceName))
 }
