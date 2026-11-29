@@ -173,7 +173,7 @@ class ScreensTest {
         rule.onNodeWithText("Build box: connected, 6 tools available").assertIsDisplayed()
         rule.onNodeWithText("Test").performClick()
         rule.onNodeWithText("Remove").performClick()
-        rule.onNodeWithText("Set up a machine").performClick()
+        rule.onNodeWithText("Use my own server (SSH)").performClick()
         assertEquals(listOf("test:e1", "remove:e1", "openRemoteSetup"), rec.calls)
     }
 
@@ -271,9 +271,11 @@ class ScreensTest {
     @Test fun `choosing a size shows its price and creating needs a confirmation that states the cost`() {
         val rec = Recorder()
         rule.setContent { MobileOllamaTheme { DigitalOceanSetupScreen(connected(), rec) } }
-        rule.onNodeWithText("1 vCPU, 2 GB RAM, 50 GB disk").assertIsDisplayed()
-        rule.onNodeWithText("\$12.00/month (\$0.018/hour)").assertIsDisplayed()
-        rule.onNodeWithText("2 vCPU, 4 GB RAM, 80 GB disk").performClick()
+        // the cheapest suitable size starts selected (its row carries a check mark), and every option shows its price
+        rule.onNodeWithText("1 vCPU, 2 GB RAM, 50 GB disk", substring = true).assertExists()
+        rule.onNodeWithText("\$12.00/month (\$0.018/hour)").assertExists()
+        rule.onNodeWithText("\$24.00/month (\$0.036/hour)").assertExists()
+        rule.onNodeWithText("2 vCPU, 4 GB RAM, 80 GB disk", substring = true).performClick()
         rule.onNodeWithText("Create machine (\$24/month)").performClick()
         assertTrue("nothing is created before confirming", rec.created == null)
         rule.onNodeWithText("DigitalOcean will charge your account", substring = true).assertIsDisplayed()
@@ -283,7 +285,7 @@ class ScreensTest {
 
     @Test fun `sizes too small for builds are not offered`() {
         rule.setContent { MobileOllamaTheme { DigitalOceanSetupScreen(connected(), Recorder()) } }
-        rule.onNodeWithText("1 vCPU, 1 GB RAM, 25 GB disk").assertDoesNotExist()
+        rule.onNodeWithText("1 vCPU, 1 GB RAM, 25 GB disk", substring = true).assertDoesNotExist()
     }
 
     @Test fun `while creating there is progress and a way to cancel that deletes the machine`() {
