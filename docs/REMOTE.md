@@ -3,7 +3,33 @@
 On the phone the agent can only read and write files in its sandbox. A **remote workspace** is a machine you
 own (a VPS, a cloud VM, a box at home) where it can also run commands: tests, builds, git, scripts.
 
-## How it works
+## Two ways to get a machine
+
+- **DigitalOcean (no SSH details needed).** Settings → "Create a DigitalOcean machine". You paste an API token and
+  choose a region and size; the app shows the price and asks you to confirm before it creates anything. The
+  token needs only these scopes: **droplet create, read and delete, regions read, sizes read**. Use a custom-scope
+  token, not a full-access one. The app keeps the token (encrypted) so it can delete the machine later.
+- **Your own server.** Settings → "Use my own server (SSH)", described below.
+
+### How the DigitalOcean path works
+
+1. The app generates a one-time login key and an SSH **host key**, and creates an Ubuntu droplet whose first-boot
+   config (cloud-init) installs both. Because the app chose the host key, it knows exactly which key the server
+   must present: there is no fingerprint to compare by eye and no trust-on-first-use.
+2. It connects over SSH once as a throwaway `setup` user, verifying that exact host key, and runs the same setup
+   as for your own server.
+3. It then removes the one-time login and stops sshd. The droplet has no SSH access afterwards (the DigitalOcean
+   console is still there if you need to get in). From here on it is HTTPS only.
+4. **Money safety:** if anything fails after the droplet exists, or you cancel, the app deletes the droplet again.
+   If even that fails, the message names the droplet to delete in the dashboard. A machine is only kept once it
+   works.
+5. **Deleting:** Settings → Delete on a DigitalOcean machine destroys the droplet and stops the charges. "Only
+   remove from this app" leaves the droplet running (and billed) and says so.
+
+The default is Ubuntu 24.04 with at least 2 GB of memory (builds and tests need it); the smallest suitable size
+is about $12/month, billed by DigitalOcean hourly.
+
+## How it works (own server)
 
 1. **Setup (once, over SSH).** In Settings, "Set up a machine". Give a host, user and a password or private key.
    The app shows the server's host key fingerprint for you to confirm, then installs what the agent needs
@@ -61,3 +87,12 @@ Known limits (see the backlog):
 - `BootstrapE2ETest` (CI job `bootstrap-e2e`): sets up a **real** Ubuntu VM exactly as the app does, works
   through it over pinned HTTPS, and checks that a second run rotates the credentials.
 - `AppViewModelTest`: remote threads against a real runner started in the test, and the whole setup flow.
+- `DropletSetupTest`: the DigitalOcean flow with a fake API, a fake machine and a virtual clock: retries while the
+  machine boots, a wrong host key is never trusted, a droplet that never starts, a missing token permission,
+  cleanup on failure, and cancellation.
+- `SshKeyMaterialTest`: the generated keys against `ssh-keygen` and a real `sshd`. `CloudInitTest`: the first-boot
+  config parsed as YAML and round-tripped.
+
+**Not tested against real DigitalOcean.** The API shapes follow DigitalOcean's published OpenAPI spec and the
+whole flow is exercised with fakes, but nothing has created a real droplet. The first real run is the real test of
+cloud-init timing and host-key installation on their images.

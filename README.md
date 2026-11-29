@@ -9,7 +9,7 @@ on-demand rented GPUs later.
 - [x] Agent loop with tool calling: read/list/grep/write/edit files in a sandboxed workspace, approval before writes
 - [x] Eval harness: scripted regression gate + live model runs ([docs/EVALS.md](docs/EVALS.md))
 - [x] Threads: each has its own conversation, notes and files; chats persist; cog opens Settings (server, key, model, context)
-- [x] Remote workspaces: set up a machine once over SSH, then run commands, tests and git on it over HTTPS ([docs/REMOTE.md](docs/REMOTE.md))
+- [x] Remote workspaces: create a DigitalOcean machine from an API token, or set up your own server over SSH once, then run commands, tests and git on it over HTTPS ([docs/REMOTE.md](docs/REMOTE.md))
 - [ ] Web fetch, background runs, context summarization (see [docs/BACKLOG.md](docs/BACKLOG.md))
 - [ ] Custom remote servers (LAN / tailnet / reverse proxy)
 - [ ] Rented GPU backends (RunPod, Vast.ai) with idle shutdown
