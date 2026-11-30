@@ -5,6 +5,8 @@ import com.barelyhuman.mobileollama.agent.AppSettings
 /** Everything the screens can ask for. Default bodies let tests override only what they check. */
 interface AppActions {
     fun newThread() {}
+    fun chooseWorkspace(workspace: String) {}
+    fun dismissWorkspacePicker() {}
     fun createThread(model: String) {}
     fun dismissModelPicker() {}
     fun openThread(id: String) {}
@@ -18,4 +20,12 @@ interface AppActions {
     fun stop() {}
     fun respond(allow: Boolean) {}
     fun clearNotes() {}
+
+    // Remote workspaces
+    fun openRemoteSetup() {}
+    fun closeRemoteSetup() {}
+    fun startRemoteSetup(form: SetupForm) {}
+    fun answerHostKey(trust: Boolean) {}
+    fun testEnvironment(id: String) {}
+    fun removeEnvironment(id: String) {}
 }

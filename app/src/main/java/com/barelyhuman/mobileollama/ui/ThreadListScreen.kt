@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -34,6 +35,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.barelyhuman.mobileollama.agent.thread.DEVICE_WORKSPACE
+import com.barelyhuman.mobileollama.agent.thread.REMOTE_PREFIX
 import com.barelyhuman.mobileollama.agent.thread.ThreadMeta
 import java.time.Instant
 import java.time.ZoneId
@@ -104,7 +107,7 @@ fun ThreadListScreen(state: UiState, actions: AppActions) {
                             Column(Modifier.weight(1f)) {
                                 Text(thread.title, fontSize = 16.sp, maxLines = 1)
                                 Text(
-                                    "${thread.model} · ${timeFormat.format(Instant.ofEpochMilli(thread.updatedAt))}",
+                                    listOfNotNull(thread.model, workspaceName(state, thread), timeFormat.format(Instant.ofEpochMilli(thread.updatedAt))).joinToString(" · "),
                                     fontSize = 13.sp,
                                     maxLines = 1,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -133,6 +136,34 @@ fun ThreadListScreen(state: UiState, actions: AppActions) {
         )
     }
 
+    if (state.workspacePickerOpen) {
+        AlertDialog(
+            onDismissRequest = actions::dismissWorkspacePicker,
+            title = { Text("Where should it work?") },
+            text = {
+                Column {
+                    Text(
+                        "This phone",
+                        Modifier.fillMaxWidth().clickable { actions.chooseWorkspace(DEVICE_WORKSPACE) }.padding(vertical = 12.dp),
+                        fontSize = 16.sp,
+                    )
+                    Text("Files only. No shell.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    state.environments.forEach { env ->
+                        HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outline)
+                        Text(
+                            env.name,
+                            Modifier.fillMaxWidth().clickable { actions.chooseWorkspace("$REMOTE_PREFIX${env.id}") }.padding(vertical = 12.dp),
+                            fontSize = 16.sp,
+                        )
+                        Text("Files and a shell on your machine.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = actions::dismissWorkspacePicker) { Text("Cancel") } },
+        )
+    }
+
     if (state.modelPickerOpen) {
         AlertDialog(
             onDismissRequest = actions::dismissModelPicker,
@@ -153,3 +184,8 @@ fun ThreadListScreen(state: UiState, actions: AppActions) {
         )
     }
 }
+
+/** Shown next to a thread that lives on a machine; empty for threads on the phone. */
+private fun workspaceName(state: UiState, thread: ThreadMeta): String? =
+    if (thread.workspace == DEVICE_WORKSPACE) null
+    else state.environments.firstOrNull { "$REMOTE_PREFIX${it.id}" == thread.workspace }?.name ?: "removed machine"

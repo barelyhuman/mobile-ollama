@@ -3,10 +3,13 @@ package com.barelyhuman.mobileollama.ui
 import com.barelyhuman.mobileollama.agent.AppSettings
 import com.barelyhuman.mobileollama.agent.ChatItem
 import com.barelyhuman.mobileollama.agent.ModelInfo
+import com.barelyhuman.mobileollama.agent.thread.DEVICE_WORKSPACE
 import com.barelyhuman.mobileollama.agent.thread.ThreadMeta
+import com.barelyhuman.mobileollama.bootstrap.SshAuth
 import com.barelyhuman.mobileollama.data.Backend
+import com.barelyhuman.mobileollama.data.RemoteEnvironment
 
-enum class Screen { Threads, Settings, Chat }
+enum class Screen { Threads, Settings, Chat, RemoteSetup }
 
 data class PendingApproval(val toolName: String, val preview: String)
 
@@ -16,6 +19,34 @@ data class ChatState(
     val model: String,
     val items: List<ChatItem>,
     val notes: String,
+    /** "device" or "remote:<environment id>". */
+    val workspace: String = DEVICE_WORKSPACE,
+    val workspaceLabel: String = "This phone",
+)
+
+/** What the person typed to set up a machine. Lives only for the duration of setup and is never saved. */
+class SetupForm(
+    val name: String,
+    val host: String,
+    val sshPort: Int,
+    val user: String,
+    val auth: SshAuth,
+    val httpsPort: Int,
+) {
+    // Never print credentials, even by accident in a log or a test failure.
+    override fun toString() = "SetupForm($user@$host:$sshPort)"
+}
+
+data class HostKeyPrompt(val host: String, val algorithm: String, val fingerprint: String)
+
+data class SetupState(
+    val running: Boolean = false,
+    val log: List<String> = emptyList(),
+    val hostKeyPrompt: HostKeyPrompt? = null,
+    val error: String? = null,
+    /** Set up fine, but the phone could not reach it yet (usually a firewall). */
+    val warning: String? = null,
+    val finished: Boolean = false,
 )
 
 data class UiState(
@@ -23,9 +54,11 @@ data class UiState(
     val settings: AppSettings = AppSettings(),
     val apiKey: String = "",
     val threads: List<ThreadMeta> = emptyList(),
+    val environments: List<RemoteEnvironment> = emptyList(),
     val models: List<ModelInfo> = emptyList(),
     val loadingModels: Boolean = false,
     val modelPickerOpen: Boolean = false,
+    val workspacePickerOpen: Boolean = false,
     val chat: ChatState? = null,
     val running: Boolean = false,
     val pendingApproval: PendingApproval? = null,
@@ -33,6 +66,9 @@ data class UiState(
     val error: String? = null,
     /** Result of Save / Test connection on the settings screen. */
     val settingsMessage: String? = null,
+    /** Result of testing or removing a remote machine. */
+    val environmentMessage: String? = null,
+    val setup: SetupState = SetupState(),
 ) {
     val needsKey: Boolean get() = Backend(settings.baseUrl).needsApiKey && apiKey.isBlank()
 }

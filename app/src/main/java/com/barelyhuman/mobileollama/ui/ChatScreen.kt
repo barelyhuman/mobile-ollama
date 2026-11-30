@@ -52,7 +52,7 @@ fun ChatScreen(state: UiState, actions: AppActions) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        Header(chat.title, chat.model) {
+        Header(chat.title, "${chat.model} · ${chat.workspaceLabel}") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     if (chat.notes.isBlank()) "Notes" else "Notes ●",

@@ -47,3 +47,16 @@ decryption failure instead of silently returning no key, and add an instrumented
 Replace the "earlier messages were omitted" marker with a short model-written summary stored in the thread,
 so more than the saved notes carries over. Measure it with the multi-turn scenarios before and after.
 
+## Remote workspaces: next steps
+
+- **Separate the command user from the runner.** Run commands as a second unprivileged user so they cannot read
+  the runner's token or keystore. Biggest remaining security gap.
+- **One-tap provisioning** through a provider API (Fly.io Machines, DigitalOcean, Hetzner) for people without a
+  machine. Needs the provider's API token and billing, so it is a user decision; SSH setup stays the base path.
+- **Updating the runner** when the app ships a newer one: compare the version from `/v1/health` and offer to
+  re-run setup. Today you re-run setup by hand.
+- **Container image** (Docker) as an alternative to the SSH setup, for people who prefer `docker run`.
+- **Clean up** a thread's folder on the machine when the thread is deleted.
+- **Tailscale or other private networks** as a way to avoid exposing a port at all.
+- Distros beyond Debian/Ubuntu (Fedora, Alpine).
+

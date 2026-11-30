@@ -13,4 +13,6 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "mobile-ollama"
-include(":app", ":agent")
+include(":agent", ":runner", ":bootstrap", ":evals")
+// The runner image builds without an Android SDK.
+if (System.getenv("NO_ANDROID") == null) include(":app")

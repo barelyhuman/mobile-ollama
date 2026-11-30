@@ -11,12 +11,16 @@ import com.barelyhuman.mobileollama.agent.Message
 import com.barelyhuman.mobileollama.agent.ModelClient
 import com.barelyhuman.mobileollama.agent.PermissionPolicy
 import com.barelyhuman.mobileollama.agent.ToolRegistry
+import com.barelyhuman.mobileollama.agent.RemoteToolbox
+import com.barelyhuman.mobileollama.agent.Tool
 import com.barelyhuman.mobileollama.agent.Workspace
+import com.barelyhuman.mobileollama.runner.RunnerServer
 import com.barelyhuman.mobileollama.agent.fileTools
 import com.barelyhuman.mobileollama.agent.memoryTools
 import kotlinx.serialization.Serializable
 import java.io.File
 import java.nio.file.Files
+import java.util.UUID
 
 @Serializable
 data class EvalRecord(
@@ -37,17 +41,24 @@ data class EvalRecord(
 
 object EvalRunner {
     suspend fun run(scenario: Scenario, model: ModelClient, modelName: String): EvalRecord {
-        val dir = Files.createTempDirectory("eval-${scenario.name}-").toFile()
+        val base = Files.createTempDirectory("eval-${scenario.name}-").toFile()
+        val dir = if (scenario.shell) File(base, "ws").also { it.mkdirs() } else base
+        var server: RunnerServer? = null
         try {
             for ((path, content) in scenario.files) File(dir, path).apply { parentFile.mkdirs(); writeText(content) }
-            val ws = Workspace(dir)
             val memory = InMemoryMemory(scenario.initialMemory)
+            val workTools: List<Tool> = if (scenario.shell) {
+                // Real remote path: the tools run in a runner process and the agent calls them over HTTP.
+                val token = UUID.randomUUID().toString() + UUID.randomUUID().toString()
+                server = RunnerServer(token, base, host = "127.0.0.1", port = 0).start()
+                RemoteToolbox("http://127.0.0.1:${server.boundPort}", token, "ws").tools()
+            } else fileTools(Workspace(dir))
             val config = AgentConfig(
-                systemPrompt = DefaultPrompt.build("workspace", memory.read()),
-                systemPromptProvider = { DefaultPrompt.build("workspace", memory.read()) },
+                systemPrompt = DefaultPrompt.build("workspace", memory.read(), scenario.shell),
+                systemPromptProvider = { DefaultPrompt.build("workspace", memory.read(), scenario.shell) },
                 contextCharBudget = scenario.contextCharBudget ?: AgentConfig("").contextCharBudget,
             )
-            val loop = AgentLoop(model, ToolRegistry(fileTools(ws) + memoryTools(memory)), PermissionPolicy(Approver.AllowAll), config)
+            val loop = AgentLoop(model, ToolRegistry(workTools + memoryTools(memory)), PermissionPolicy(Approver.AllowAll), config)
             var calls = 0
             var errors = 0
             var tokens = 0
@@ -85,7 +96,8 @@ object EvalRunner {
                 transcript = result.messages,
             )
         } finally {
-            dir.deleteRecursively()
+            server?.stop()
+            base.deleteRecursively()
         }
     }
 

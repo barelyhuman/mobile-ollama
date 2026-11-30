@@ -2,6 +2,7 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 android {
@@ -41,6 +42,17 @@ android {
     }
 }
 
+evaluationDependsOn(":runner") // its distTar task must exist before this file looks it up
+
+// The runner program ships inside the app: setup uploads it over SSH, so the remote machine downloads nothing.
+val runnerTar = project(":runner").tasks.named<Tar>("distTar")
+val copyRunnerDist by tasks.registering(Copy::class) {
+    from(runnerTar.flatMap { it.archiveFile }) { rename { "runner.tar.gz" } }
+    into(layout.buildDirectory.dir("generated/runnerAssets"))
+}
+android.sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/runnerAssets"))
+tasks.configureEach { if (name.startsWith("merge") && name.endsWith("Assets")) dependsOn(copyRunnerDist) }
+
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
@@ -52,10 +64,12 @@ dependencies {
     implementation(libs.compose.material3)
     implementation(libs.compose.material.icons.core)
     implementation(project(":agent"))
+    implementation(project(":bootstrap"))
     implementation(libs.kotlinx.coroutines.android)
     debugImplementation(libs.compose.ui.tooling)
 
     testImplementation(libs.junit)
+    testImplementation(project(":runner")) // a real runner for the remote-workspace tests
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.robolectric)
     testImplementation(platform(libs.compose.bom))

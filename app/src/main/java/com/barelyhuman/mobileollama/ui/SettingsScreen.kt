@@ -1,6 +1,7 @@
 package com.barelyhuman.mobileollama.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,17 +12,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -150,6 +154,37 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
                     modifier = Modifier.fillMaxWidth(), singleLine = true, shape = Rounded,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 )
+            }
+            item {
+                Column(Modifier.padding(top = 16.dp)) { SectionLabel("Remote workspaces") }
+                Text(
+                    "A machine you own (a server or cloud VM) where the agent can run commands, tests and git. Set it up once over SSH; after that this app uses HTTPS and SSH is not used again.",
+                    Modifier.padding(top = 8.dp), fontSize = 13.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            items(state.environments, key = { it.id }) { env ->
+                Surface(
+                    shape = Rounded, color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline), modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(Modifier.padding(start = 16.dp, top = 10.dp, bottom = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(env.name, fontSize = 15.sp)
+                            Text(env.url, fontSize = 12.sp, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text("Test", Modifier.clickable { actions.testEnvironment(env.id) }.padding(10.dp), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Remove", Modifier.clickable { actions.removeEnvironment(env.id) }.padding(10.dp), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            state.environmentMessage?.let { msg ->
+                item { Text(msg, fontSize = 13.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+            item {
+                OutlinedButton(
+                    onClick = actions::openRemoteSetup, shape = Rounded,
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                ) { Text("Set up a machine") }
             }
             (numberError ?: state.settingsMessage)?.let { msg ->
                 item { Text(msg, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
