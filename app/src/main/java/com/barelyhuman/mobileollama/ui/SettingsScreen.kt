@@ -26,13 +26,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -51,7 +54,7 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
     var model by remember { mutableStateOf(state.settings.defaultModel) }
     var numCtx by remember { mutableStateOf(state.settings.numCtx.toString()) }
     var temperature by remember { mutableStateOf(state.settings.temperature.toString()) }
-    var maxSteps by remember { mutableStateOf(state.settings.maxSteps.toString()) }
+    var alwaysAllow by remember { mutableStateOf(state.settings.alwaysAllow) }
     var numberError by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf<RemoteEnvironment?>(null) }
 
@@ -59,15 +62,13 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
     fun draft(): AppSettings? {
         val ctx = numCtx.trim().toIntOrNull()
         val temp = temperature.trim().toDoubleOrNull()
-        val steps = maxSteps.trim().toIntOrNull()
         numberError = when {
             ctx == null -> "Context window must be a whole number."
             temp == null -> "Temperature must be a number."
-            steps == null -> "Max steps must be a whole number."
             else -> null
         }
         if (numberError != null) return null
-        return AppSettings(baseUrl, model, ctx!!, temp!!, steps!!)
+        return AppSettings(baseUrl, model, ctx!!, temp!!, alwaysAllow)
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -158,11 +159,20 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
                 )
             }
             item {
-                OutlinedTextField(
-                    value = maxSteps, onValueChange = { maxSteps = it }, label = { Text("Max steps per request") },
-                    modifier = Modifier.fillMaxWidth(), singleLine = true, shape = Rounded,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                )
+                Column(Modifier.padding(top = 16.dp)) { SectionLabel("Approvals") }
+                Row(
+                    Modifier.fillMaxWidth().toggleable(alwaysAllow, role = Role.Switch) { alwaysAllow = it }.padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Always allow")
+                        Text(
+                            "Run commands and write files without asking. Takes effect on the next action. Read the risks in docs/REMOTE.md first.",
+                            fontSize = 13.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = alwaysAllow, onCheckedChange = null)
+                }
             }
             item {
                 Column(Modifier.padding(top = 16.dp)) { SectionLabel("Remote workspaces") }

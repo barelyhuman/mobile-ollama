@@ -10,7 +10,6 @@ import java.io.IOException
 
 data class AgentConfig(
     val systemPrompt: String,
-    val maxSteps: Int = 25,
     val maxToolOutputChars: Int = 8_000,
     /** Rough budget (chars, ~4 per token) for what is sent to the model. Old tool output is elided past it. */
     val contextCharBudget: Int = 48_000,
@@ -23,7 +22,7 @@ data class AgentConfig(
     val systemPromptProvider: (() -> String)? = null,
 )
 
-enum class FinishReason { COMPLETED, MAX_STEPS, LOOP, EMPTY_REPLY, MODEL_ERROR }
+enum class FinishReason { COMPLETED, LOOP, EMPTY_REPLY, MODEL_ERROR }
 
 sealed interface AgentEvent {
     data class MessageAdded(val message: Message) : AgentEvent
@@ -68,7 +67,8 @@ class AgentLoop(
             return AgentResult(messages, reason, steps, error)
         }
 
-        while (steps < config.maxSteps) {
+        // No step limit: a run ends when the model answers, repeats itself, errors, or the user stops it.
+        while (true) {
             currentCoroutineContext().ensureActive()
             steps++
             config.systemPromptProvider?.let { messages[0] = Message.system(it()) }
@@ -115,7 +115,6 @@ class AgentLoop(
             }
             if (abort) return finish(FinishReason.LOOP)
         }
-        return finish(FinishReason.MAX_STEPS)
     }
 
     private suspend fun executeTool(

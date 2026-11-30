@@ -67,12 +67,11 @@ class MemoryAndSettingsTest {
     }
 
     @Test fun `settings are clamped and validated`() {
-        val s = AppSettings(baseUrl = " https://example.com/ ", defaultModel = " m ", numCtx = 10, temperature = 9.0, maxSteps = 0).coerced()
+        val s = AppSettings(baseUrl = " https://example.com/ ", defaultModel = " m ", numCtx = 10, temperature = 9.0).coerced()
         assertEquals("https://example.com", s.baseUrl)
         assertEquals("m", s.defaultModel)
         assertEquals(2_048, s.numCtx)
         assertEquals(2.0, s.temperature, 0.0)
-        assertEquals(1, s.maxSteps)
         assertNull(AppSettings().validationError())
         assertEquals("Server URL must start with http:// or https://", AppSettings(baseUrl = "ollama.com").validationError())
         assertTrue(AppSettings(baseUrl = "http://").validationError()!!.contains("host"))

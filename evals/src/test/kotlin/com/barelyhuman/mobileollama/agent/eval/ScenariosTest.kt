@@ -30,4 +30,13 @@ class ScenariosTest {
         assertTrue(lastRequest.toString(), lastRequest.any { it.role == "user" && it.content.startsWith("Create title.txt") })
         assertTrue(lastRequest.toString(), lastRequest.none { it.role == "user" && it.content.startsWith("Create a.txt") })
     }
+
+    @Test fun `the long scenario really runs past the old 25-step limit`() = runTest {
+        val s = builtinScenarios.first { it.name == "edit-thirty-files" }
+        val r = EvalRunner.run(s, ScriptedModel(s.script), "scripted")
+        assertTrue(r.detail, r.passed)
+        assertTrue("steps=${r.steps}", r.steps > 25)
+        assertEquals(60, r.toolCalls)
+        assertEquals(0, r.toolErrors)
+    }
 }

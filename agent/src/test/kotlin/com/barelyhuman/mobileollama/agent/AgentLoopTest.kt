@@ -103,12 +103,13 @@ class AgentLoopTest {
         assertTrue(results[2], results[2].contains("already called list_dir"))
     }
 
-    @Test fun `max steps ends the run`() = runTest {
-        val replies = List(10) { callMessage(toolCall("grep", "pattern" to "p$it")) }
-        val (loop, _, _) = setup(replies, config = { it.copy(maxSteps = 3) })
+    @Test fun `there is no step limit`() = runTest {
+        // 60 distinct tool calls, far past the old limit of 25, then a final answer.
+        val replies = List(60) { callMessage(toolCall("grep", "pattern" to "p$it")) } + Message.assistant("done")
+        val (loop, _, _) = setup(replies)
         val r = loop.run(listOf(Message.user("go")))
-        assertEquals(FinishReason.MAX_STEPS, r.reason)
-        assertEquals(3, r.steps)
+        assertEquals(FinishReason.COMPLETED, r.reason)
+        assertEquals(61, r.steps)
     }
 
     @Test fun `model failure ends the run with an error instead of throwing`() = runTest {
