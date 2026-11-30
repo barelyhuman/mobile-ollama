@@ -21,6 +21,7 @@ private class FakeMachine(
 
     override fun exec(script: String, root: Boolean, timeoutSeconds: Int): ExecResult {
         execs += Exec(script, root)
+        dropsLeft.entries.firstOrNull { script.contains(it.key) && it.value > 0 }?.let { it.setValue(it.value - 1); throw SshLostException("the connection closed before the step finished") }
         failOn?.let { if (script.contains(it)) return ExecResult(1, failOutput) }
         return ExecResult(
             0,
@@ -36,6 +37,11 @@ private class FakeMachine(
     override fun upload(content: ByteArray, remotePath: String, mode: String) {
         uploads += Upload(remotePath, content.decodeToString(), mode)
     }
+
+    /** Steps (by substring) that lose the connection this many times before working. */
+    val dropsLeft = mutableMapOf<String, Int>()
+    var reconnects = 0
+    override fun reconnect() { reconnects++ }
 
     override fun close() = Unit
 }
@@ -181,5 +187,28 @@ class RunnerBootstrapperTest {
         val unpack = m.execs.single { it.script.contains("--strip-components=1") }.script
         assertTrue(unpack, unpack.contains("tar xf ") && !unpack.contains("tar xzf"))
     }
-}
 
+    @Test fun `a connection lost during the long install is re-opened and the step repeated`() {
+        val m = FakeMachine().apply { dropsLeft["DPkg::Lock"] = 1 }
+        val progress = mutableListOf<String>()
+        val r = RunnerBootstrapper(dist, pause = {}).run(m, "203.0.113.7") { progress += it }
+        assertEquals("1", r.version)
+        assertEquals(1, m.reconnects)
+        assertEquals(2, m.execs.count { it.script.contains("DPkg::Lock") })
+        assertTrue(progress.any { it.startsWith("Connection lost during \"install packages\"") })
+    }
+
+    @Test fun `a connection that keeps dropping gives up with a clear message`() {
+        val m = FakeMachine().apply { dropsLeft["DPkg::Lock"] = 99 }
+        try { RunnerBootstrapper(dist, pause = {}).run(m, "203.0.113.7"); fail("expected failure") } catch (e: BootstrapException) {
+            assertTrue(e.message, e.message!!.contains("Lost the connection while trying to install packages"))
+        }
+        assertEquals(3, m.reconnects)
+    }
+
+    @Test fun `the install first heals a half-finished package install`() {
+        val m = FakeMachine()
+        RunnerBootstrapper(dist).run(m, "203.0.113.7")
+        assertTrue(m.execs.first { it.script.contains("DPkg::Lock") }.script.contains("dpkg --configure -a"))
+    }
+}
