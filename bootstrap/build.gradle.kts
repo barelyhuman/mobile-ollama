@@ -1,5 +1,6 @@
 plugins {
     alias(libs.plugins.kotlin.jvm)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 evaluationDependsOn(":runner")
@@ -19,6 +20,7 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(project(":runner"))
+    testImplementation(libs.okhttp.mockwebserver)
     testImplementation(libs.kotlinx.coroutines.test)
 }
 

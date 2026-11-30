@@ -17,6 +17,17 @@ android {
         versionName = "0.1.0"
     }
 
+    // One fixed debug key, so every build (local or CI) has the same signature and installs over the last one.
+    // Debug keys are public by design; a release build needs its own private key that is never committed.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -32,9 +43,18 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true // the crash report includes the app version
     }
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            // Robolectric downloads the Android framework jar (about 150 MB) when tests run. Maven Central rate-limits
+            // shared CI machines (HTTP 429), so fetch it from Google's mirror of Maven Central instead.
+            it.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
+            it.systemProperty("robolectric.dependency.repo.id", "central-mirror")
+            // Compose UI tests under Robolectric are memory hungry and the suite is large; the 512 MB default ran out.
+            it.maxHeapSize = "2g"
+        }
     }
     lint {
         warningsAsErrors = false
@@ -47,7 +67,8 @@ evaluationDependsOn(":runner") // its distTar task must exist before this file l
 // The runner program ships inside the app: setup uploads it over SSH, so the remote machine downloads nothing.
 val runnerTar = project(":runner").tasks.named<Tar>("distTar")
 val copyRunnerDist by tasks.registering(Copy::class) {
-    from(runnerTar.flatMap { it.archiveFile }) { rename { "runner.tar.gz" } }
+    // Not "*.gz": Android's asset packaging strips that suffix and unpacks the file, so the app could not find it.
+    from(runnerTar.flatMap { it.archiveFile }) { rename { "runner-dist.bin" } }
     into(layout.buildDirectory.dir("generated/runnerAssets"))
 }
 android.sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/runnerAssets"))

@@ -45,8 +45,13 @@ import com.barelyhuman.mobileollama.bootstrap.RunnerInstall
 import com.barelyhuman.mobileollama.bootstrap.SshAuth
 import com.barelyhuman.mobileollama.bootstrap.SshShell
 import com.barelyhuman.mobileollama.bootstrap.SshTarget
+import com.barelyhuman.mobileollama.bootstrap.digitalocean.DigitalOceanApi
+import com.barelyhuman.mobileollama.bootstrap.digitalocean.DigitalOceanClient
+import com.barelyhuman.mobileollama.bootstrap.digitalocean.DropletSetup
+import com.barelyhuman.mobileollama.bootstrap.digitalocean.DropletSpec
 import com.barelyhuman.mobileollama.bootstrap.BootstrapException
 import com.barelyhuman.mobileollama.bootstrap.SshException
+import com.barelyhuman.mobileollama.data.AppLog
 import com.barelyhuman.mobileollama.data.Backend
 import com.barelyhuman.mobileollama.data.PrefsRemoteEnvironmentStore
 import com.barelyhuman.mobileollama.data.RemoteEnvironment
@@ -85,21 +90,47 @@ class AppDeps(
     val sshConnect: (SshTarget, SshAuth, HostKeyCheck) -> RemoteShell,
     /** A client for one thread's folder on a remote machine. */
     val remoteToolbox: (env: RemoteEnvironment, token: String, workspaceId: String) -> RemoteToolbox,
+    /** The DigitalOcean API for an account token. */
+    val digitalOcean: (token: String) -> DigitalOceanApi,
+    /** Creates a machine and turns it into a workspace. */
+    val dropletSetup: (api: DigitalOceanApi, dist: ByteArray) -> DropletSetup,
+    /** Why the app crashed last time, if it did. */
+    val crashReport: () -> String? = { null },
+    val clearCrashReport: () -> Unit = {},
+    val log: AppLog? = null,
 ) {
     companion object {
-        fun production(context: Context) = AppDeps(
+        fun production(context: Context): AppDeps {
+            val app = context.applicationContext as android.app.Application
+            val crashes = com.barelyhuman.mobileollama.MobileOllamaApp.crashReporter(app)
+            val secrets = KeystoreSecretStore(context)
+            val log = AppLog(File(context.filesDir, "logs/app.log"), knownSecrets = {
+                listOfNotNull(secrets.get(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET))
+            })
+            return AppDeps(
             threads = FileThreadStore(File(context.filesDir, "threads")),
             settings = PrefsSettingsStore(context),
-            secrets = KeystoreSecretStore(context),
+            secrets = secrets,
             modelFactory = { s, model, key -> OllamaModelClient(s.baseUrl, model, key, s.modelOptions()) },
             listModels = { s, key -> OllamaModelClient(s.baseUrl, "", key).listModels() },
             environments = PrefsRemoteEnvironmentStore(context),
-            runnerDist = { context.assets.open("runner.tar.gz").use { it.readBytes() } },
+            runnerDist = { context.assets.open(RUNNER_ASSET).use { it.readBytes() } },
             sshConnect = { target, auth, check -> SshShell.connect(target, auth, check) },
             remoteToolbox = { env, token, workspaceId -> RemoteToolbox(env.url, token, workspaceId, env.certSha256.ifBlank { null }) },
+            digitalOcean = { token -> DigitalOceanClient(token) },
+            dropletSetup = { api, dist -> DropletSetup(api, dist, connect = { target, auth, check -> SshShell.connect(target, auth, check) }) },
+            crashReport = crashes::pending,
+            clearCrashReport = crashes::clear,
+            log = log,
         )
+        }
     }
 }
+
+/** The runner program inside the APK. See app/build.gradle.kts for why it is not named *.gz. */
+const val RUNNER_ASSET = "runner-dist.bin"
+
+const val MAX_TITLE = 80
 
 private const val DEFAULT_TITLE = "New thread"
 
@@ -116,6 +147,7 @@ class AppViewModel(
     private var runJob: Job? = null
     private var approval: CompletableDeferred<Decision>? = null
     private var setupJob: Job? = null
+    private var doJob: Job? = null
     private var hostKeyAnswer: CompletableDeferred<Boolean>? = null
     @Volatile private var setupShell: RemoteShell? = null
     /** Workspace chosen for the thread about to be created (while the model picker is open). */
@@ -127,6 +159,9 @@ class AppViewModel(
     /** True while the last chat item is an assistant message still receiving deltas. */
     @Volatile private var streaming = false
 
+    private fun log(tag: String, message: String) { deps.log?.add(tag, message) }
+    private fun logError(tag: String, message: String, e: Throwable) { deps.log?.error(tag, message, e) }
+
     private fun initialState(): UiState {
         val settings = deps.settings.load().coerced()
         return UiState(
@@ -134,7 +169,11 @@ class AppViewModel(
             apiKey = deps.secrets.get(Backend(settings.baseUrl).secretName).orEmpty(),
             threads = deps.threads.list(),
             environments = deps.environments.list(),
-        )
+            crash = deps.crashReport(),
+        ).also { st ->
+            log("app", "started; ${st.environments.size} machine(s), ${st.threads.size} thread(s)")
+            st.crash?.let { log("crash", "the previous run crashed:\n$it") }
+        }
     }
 
     // --- threads ---
@@ -208,6 +247,20 @@ class AppViewModel(
         if (activeThread == id) closeChat()
         deps.threads.delete(id)
         _state.update { it.copy(threads = deps.threads.list()) }
+    }
+
+    override fun renameThread(id: String, title: String) {
+        // One line, trimmed, and not absurdly long. A blank name is ignored rather than erasing the title.
+        val clean = title.lines().joinToString(" ") { it.trim() }.replace(Regex("\\s+"), " ").trim().take(MAX_TITLE)
+        if (clean.isEmpty() || deps.threads.meta(id) == null) return
+        deps.threads.setTitle(id, clean)
+        log("thread", "renamed thread $id")
+        _state.update { st ->
+            st.copy(
+                threads = deps.threads.list(),
+                chat = st.chat?.let { if (it.threadId == id) it.copy(title = clean) else it },
+            )
+        }
     }
 
     override fun clearNotes() {
@@ -372,10 +425,187 @@ class AppViewModel(
         _state.update {
             it.copy(
                 environments = deps.environments.list(),
-                environmentMessage = "${env.name} was removed from this app. Its files stay on the machine.",
+                environmentMessage = if (env.isDigitalOcean) {
+                    "${env.name} was removed from this app, but the machine still exists at DigitalOcean and is still billed. Delete droplet ${env.providerId} in the DigitalOcean dashboard to stop that."
+                } else {
+                    "${env.name} was removed from this app. Its files stay on the machine."
+                },
             )
         }
     }
+
+    // --- DigitalOcean ---
+
+    override fun dismissCrash() {
+        deps.clearCrashReport()
+        _state.update { it.copy(crash = null) }
+    }
+
+    override fun dismissDigitalOceanFailure() {
+        log("do", "went back to the options")
+        _state.update { it.copy(digitalOcean = it.digitalOcean.copy(failed = false, error = null, warning = null, log = emptyList())) }
+    }
+
+    override fun clearLog() { deps.log?.clear() }
+
+    /** The log with a header about the build and device, written next to the log so it can be shared as a file. */
+    fun exportLogFile(header: String): File? {
+        val log = deps.log ?: return null
+        return File(log.file.parentFile, "share.log").also { it.writeText(log.exportText(header)) }
+    }
+
+    fun logText(header: String): String = deps.log?.exportText(header).orEmpty()
+
+    override fun openDigitalOcean() {
+        log("do", "opened the DigitalOcean screen")
+        val saved = deps.secrets.get(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET)
+        _state.update { it.copy(screen = Screen.DigitalOceanSetup, digitalOcean = DigitalOceanState(hasSavedToken = saved != null)) }
+        if (saved != null) loadDigitalOcean(saved, save = false)
+    }
+
+    override fun closeDigitalOcean() {
+        cancelDigitalOceanSetup()
+        _state.update { it.copy(screen = Screen.Settings, digitalOcean = DigitalOceanState(hasSavedToken = deps.secrets.get(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET) != null), settingsMessage = null) }
+    }
+
+    override fun connectDigitalOcean(token: String) {
+        val clean = token.trim()
+        if (clean.isEmpty()) {
+            _state.update { it.copy(digitalOcean = it.digitalOcean.copy(error = "Paste your DigitalOcean API token.")) }
+            return
+        }
+        loadDigitalOcean(clean, save = true)
+    }
+
+    override fun forgetDigitalOceanToken() {
+        deps.secrets.put(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET, null)
+        _state.update { it.copy(digitalOcean = DigitalOceanState()) }
+    }
+
+    private fun loadDigitalOcean(token: String, save: Boolean) {
+        log("do", "loading regions and sizes (saved token: ${!save})")
+        _state.update { it.copy(digitalOcean = it.digitalOcean.copy(loading = true, error = null)) }
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                val api = deps.digitalOcean(token)
+                val regions = api.regions().filter { it.available }.sortedBy { it.name }
+                val sizes = api.sizes()
+                val missing = api.missingPermissions()
+                log("do", "loaded ${regions.size} regions and ${sizes.size} sizes; missing permissions: ${missing.ifEmpty { listOf("none") }.joinToString()}")
+                if (missing.isNotEmpty()) {
+                    _state.update {
+                        it.copy(digitalOcean = it.digitalOcean.copy(
+                            loading = false, connected = false,
+                            error = "This token cannot create machines yet. It is missing: ${missing.joinToString(", ")}. " +
+                                "In DigitalOcean (API, then your token) add those permissions, or make a new token with all of: droplet create, read and delete, " +
+                                "and read for regions, sizes, actions, images, snapshots and VPCs.",
+                        ))
+                    }
+                    return@launch
+                }
+                if (save) deps.secrets.put(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET, token)
+                _state.update { it.copy(digitalOcean = it.digitalOcean.copy(loading = false, connected = true, hasSavedToken = true, regions = regions, sizes = sizes)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                logError("do", "loading regions and sizes failed", e)
+                _state.update { it.copy(digitalOcean = it.digitalOcean.copy(loading = false, connected = false, error = describe(e, "Could not reach DigitalOcean."))) }
+            }
+        }
+    }
+
+    override fun createDigitalOceanMachine(name: String, region: String, size: String) {
+        log("do", "create pressed: name=\"$name\" region=$region size=$size (already creating: ${_state.value.digitalOcean.creating})")
+        if (_state.value.digitalOcean.creating) return
+        val token = deps.secrets.get(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET)
+        if (token == null) {
+            log("do", "no usable saved token")
+            return failToStart("The saved DigitalOcean token could not be read. Tap \"Forget the saved token\" and paste it again.")
+        }
+        val chosen = _state.value.digitalOcean.sizes.firstOrNull { it.slug == size }
+            ?: return failToStart("That size is not available any more. Choose another.")
+        val machineName = name.trim().ifEmpty { "mobile-ollama" }
+        _state.update { it.copy(digitalOcean = it.digitalOcean.copy(creating = true, failed = false, error = null, warning = null, log = listOf("Starting"), finished = false)) }
+        doJob = viewModelScope.launch(ioDispatcher) {
+            try {
+                val dist = deps.runnerDist()
+                log("do", "runner program loaded (${dist.size} bytes)")
+                val setup = deps.dropletSetup(deps.digitalOcean(token), dist)
+                val result = setup.create(DropletSpec(dropletName(machineName), region, size)) { line ->
+                    log("do", line)
+                    _state.update { it.copy(digitalOcean = it.digitalOcean.copy(log = it.digitalOcean.log + line)) }
+                }
+                val env = RemoteEnvironment(
+                    id = UUID.randomUUID().toString(), name = machineName, url = result.runner.url, certSha256 = result.runner.certSha256,
+                    provider = RemoteEnvironment.DIGITALOCEAN, providerId = result.dropletId.toString(), monthlyUsd = chosen.monthlyUsd,
+                )
+                deps.secrets.put(env.tokenSecretName, result.runner.token)
+                deps.environments.save(env)
+                log("do", "machine saved: ${env.name} at ${env.url} (droplet ${env.providerId})")
+                _state.update { it.copy(digitalOcean = it.digitalOcean.copy(log = it.digitalOcean.log + "Checking that this phone can reach it")) }
+                val reachable = runCatching { deps.remoteToolbox(env, result.runner.token, "setup-check").check() }
+                _state.update {
+                    it.copy(
+                        environments = deps.environments.list(),
+                        digitalOcean = it.digitalOcean.copy(
+                            creating = false, finished = true,
+                            warning = reachable.exceptionOrNull()?.let { e ->
+                                "The machine is running, but this phone cannot reach it yet: ${(e.message ?: "unknown error").removePrefix("error: ")} Use Test in Settings to try again."
+                            },
+                        ),
+                    )
+                }
+            } catch (e: CancellationException) {
+                log("do", "creation cancelled")
+                _state.update { it.copy(digitalOcean = it.digitalOcean.copy(creating = false, failed = true, error = "Cancelled. The log shows what happened to the machine.")) }
+                throw e
+            } catch (e: Throwable) {
+                logError("do", "creating the machine failed", e)
+                // Not just Exception: an Error here would otherwise kill the app and look like a glitch with nothing to report.
+                _state.update { it.copy(digitalOcean = it.digitalOcean.copy(creating = false, failed = true, error = describe(e, "Setup failed."))) }
+            }
+        }
+    }
+
+    private fun failToStart(message: String) =
+        _state.update { it.copy(digitalOcean = it.digitalOcean.copy(error = message)) }
+
+    /** A message a person can act on, including the kind of error when it has no message of its own. */
+    private fun describe(e: Throwable, fallback: String): String =
+        e.message?.takeIf { it.isNotBlank() } ?: "$fallback (${e::class.java.simpleName})"
+
+    override fun cancelDigitalOceanSetup() {
+        doJob?.cancel() // the setup deletes the machine it already created
+        doJob = null
+    }
+
+    override fun deleteMachine(id: String) {
+        val env = deps.environments.list().firstOrNull { it.id == id } ?: return
+        if (!env.isDigitalOcean) return removeEnvironment(id)
+        val token = deps.secrets.get(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET)
+        if (token == null) {
+            _state.update { it.copy(environmentMessage = "${env.name}: add your DigitalOcean token (Create a DigitalOcean machine, then Connect) so the machine can be deleted, or delete droplet ${env.providerId} in the DigitalOcean dashboard.") }
+            return
+        }
+        _state.update { it.copy(environmentMessage = "${env.name}: deleting at DigitalOcean…") }
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                deps.digitalOcean(token).deleteDroplet(env.providerId!!.toLong())
+                deps.environments.remove(env.id)
+                deps.secrets.put(env.tokenSecretName, null)
+                _state.update { it.copy(environments = deps.environments.list(), environmentMessage = "${env.name} was deleted at DigitalOcean. It will not be billed any more.") }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Keep it listed: the machine may still exist and be billing.
+                _state.update { it.copy(environmentMessage = "${env.name} was not deleted: ${e.message}. It may still be billing; delete droplet ${env.providerId} in the DigitalOcean dashboard.") }
+            }
+        }
+    }
+
+    /** DigitalOcean droplet names allow letters, digits, dots and dashes. */
+    private fun dropletName(name: String): String =
+        name.lowercase().replace(Regex("[^a-z0-9.-]+"), "-").trim('-', '.').ifEmpty { "mobile-ollama" }.take(60)
 
     // --- chatting ---
 
@@ -385,9 +615,11 @@ class AppViewModel(
         if (text.isBlank() || s.running) return
         val id = chat.threadId
         val settings = s.settings
+        val firstMessage = history.none { it.role == "user" }
         val user = Message.user(text.trim())
         persist(id, user)
-        if (chat.title == DEFAULT_TITLE) {
+        // Only the first message names a thread, and only if it still has the placeholder name.
+        if (firstMessage && chat.title == DEFAULT_TITLE) {
             val title = titleFrom(text)
             deps.threads.setTitle(id, title)
             updateChat { it.copy(title = title) }

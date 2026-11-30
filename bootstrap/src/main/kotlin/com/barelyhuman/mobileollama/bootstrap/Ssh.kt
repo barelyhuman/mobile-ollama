@@ -15,6 +15,11 @@ data class SshTarget(val host: String, val port: Int = 22, val user: String)
 sealed interface SshAuth {
     data class Password(val password: String) : SshAuth
     data class Key(val privateKeyPem: String, val passphrase: String? = null) : SshAuth
+
+    /** A key the app generated itself (used for machines it creates), so no PEM text is involved. */
+    class Generated(val keyPair: java.security.KeyPair) : SshAuth {
+        override fun toString() = "Generated(key)"
+    }
 }
 
 /** Fingerprint in OpenSSH's format ("SHA256:...", base64 without padding), which is what people compare against. */
@@ -95,6 +100,7 @@ class SshShell private constructor(private val connection: Connection) : RemoteS
                                 connection.authenticateWithKeyboardInteractive(target.user, answerWith(auth.password)))
                     is SshAuth.Key ->
                         connection.authenticateWithPublicKey(target.user, auth.privateKeyPem.toCharArray(), auth.passphrase)
+                    is SshAuth.Generated -> connection.authenticateWithPublicKey(target.user, auth.keyPair)
                 }
                 if (!authenticated) throw SshException("The server did not accept those credentials for ${target.user}@${target.host}.")
                 return SshShell(connection)

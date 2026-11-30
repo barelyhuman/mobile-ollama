@@ -47,6 +47,7 @@ private val timeFormat = DateTimeFormatter.ofPattern("MMM d, HH:mm").withZone(Zo
 @Composable
 fun ThreadListScreen(state: UiState, actions: AppActions) {
     var confirmDelete by remember { mutableStateOf<ThreadMeta?>(null) }
+    var renaming by remember { mutableStateOf<ThreadMeta?>(null) }
 
     Column(Modifier.fillMaxSize()) {
         Header("Threads", state.settings.baseUrl.substringAfter("://")) {
@@ -59,6 +60,26 @@ fun ThreadListScreen(state: UiState, actions: AppActions) {
             contentPadding = PaddingValues(24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            state.crash?.let { report ->
+                item {
+                    Surface(
+                        shape = Rounded, color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface), modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("The app closed unexpectedly last time.", fontSize = 15.sp)
+                            Text("Press and hold the text below to copy it, and send it with what you were doing.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            androidx.compose.foundation.text.selection.SelectionContainer {
+                                Text(report.take(1_800), fontSize = 11.sp, lineHeight = 15.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = actions::shareLog, shape = Rounded) { Text("Share log") }
+                                OutlinedButton(onClick = actions::dismissCrash, shape = Rounded) { Text("Dismiss") }
+                            }
+                        }
+                    }
+                }
+            }
             if (state.needsKey) {
                 item {
                     Surface(
@@ -96,7 +117,19 @@ fun ThreadListScreen(state: UiState, actions: AppActions) {
             } else {
                 item { Spacer(Modifier.height(4.dp)); SectionLabel("Recent") }
                 items(state.threads, key = { it.id }) { thread ->
-                    Surface(
+                    if (renaming?.id == thread.id) {
+                        Surface(
+                            shape = Rounded, color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface), modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            RenameField(
+                                current = thread.title,
+                                onSave = { actions.renameThread(thread.id, it); renaming = null },
+                                onCancel = { renaming = null },
+                                modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
+                            )
+                        }
+                    } else Surface(
                         onClick = { actions.openThread(thread.id) },
                         shape = Rounded,
                         color = MaterialTheme.colorScheme.surface,
@@ -113,6 +146,12 @@ fun ThreadListScreen(state: UiState, actions: AppActions) {
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
+                            Text(
+                                "Rename",
+                                Modifier.clickable { renaming = thread }.padding(12.dp),
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                             Text(
                                 "Delete",
                                 Modifier.clickable { confirmDelete = thread }.padding(12.dp),

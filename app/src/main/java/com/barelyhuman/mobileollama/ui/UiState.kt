@@ -6,10 +6,12 @@ import com.barelyhuman.mobileollama.agent.ModelInfo
 import com.barelyhuman.mobileollama.agent.thread.DEVICE_WORKSPACE
 import com.barelyhuman.mobileollama.agent.thread.ThreadMeta
 import com.barelyhuman.mobileollama.bootstrap.SshAuth
+import com.barelyhuman.mobileollama.bootstrap.digitalocean.DoRegion
+import com.barelyhuman.mobileollama.bootstrap.digitalocean.DoSize
 import com.barelyhuman.mobileollama.data.Backend
 import com.barelyhuman.mobileollama.data.RemoteEnvironment
 
-enum class Screen { Threads, Settings, Chat, RemoteSetup }
+enum class Screen { Threads, Settings, Chat, RemoteSetup, DigitalOceanSetup }
 
 data class PendingApproval(val toolName: String, val preview: String)
 
@@ -49,6 +51,23 @@ data class SetupState(
     val finished: Boolean = false,
 )
 
+/** Creating a machine at DigitalOcean. The account token lives in the SecretStore, never here. */
+data class DigitalOceanState(
+    val loading: Boolean = false,
+    /** Regions and sizes were loaded, so the token works and the person can choose. */
+    val connected: Boolean = false,
+    val hasSavedToken: Boolean = false,
+    val regions: List<DoRegion> = emptyList(),
+    val sizes: List<DoSize> = emptyList(),
+    val creating: Boolean = false,
+    val log: List<String> = emptyList(),
+    val error: String? = null,
+    val warning: String? = null,
+    val finished: Boolean = false,
+    /** Creating the machine was attempted and did not work. The log and error stay on screen until dismissed. */
+    val failed: Boolean = false,
+)
+
 data class UiState(
     val screen: Screen = Screen.Threads,
     val settings: AppSettings = AppSettings(),
@@ -69,6 +88,9 @@ data class UiState(
     /** Result of testing or removing a remote machine. */
     val environmentMessage: String? = null,
     val setup: SetupState = SetupState(),
+    val digitalOcean: DigitalOceanState = DigitalOceanState(),
+    /** Why the app crashed last time, if it did, so it can be shown and copied. */
+    val crash: String? = null,
 ) {
     val needsKey: Boolean get() = Backend(settings.baseUrl).needsApiKey && apiKey.isBlank()
 }

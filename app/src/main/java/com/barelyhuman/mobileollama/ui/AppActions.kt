@@ -11,6 +11,7 @@ interface AppActions {
     fun dismissModelPicker() {}
     fun openThread(id: String) {}
     fun deleteThread(id: String) {}
+    fun renameThread(id: String, title: String) {}
     fun closeChat() {}
     fun openSettings() {}
     fun closeSettings() {}
@@ -28,4 +29,22 @@ interface AppActions {
     fun answerHostKey(trust: Boolean) {}
     fun testEnvironment(id: String) {}
     fun removeEnvironment(id: String) {}
+
+    // DigitalOcean
+    fun openDigitalOcean() {}
+    fun closeDigitalOcean() {}
+    fun connectDigitalOcean(token: String) {}
+    fun forgetDigitalOceanToken() {}
+    fun createDigitalOceanMachine(name: String, region: String, size: String) {}
+    fun cancelDigitalOceanSetup() {}
+    /** Leaves the failure view and goes back to choosing a region and size. */
+    fun dismissDigitalOceanFailure() {}
+    fun dismissCrash() {}
+
+    // Diagnostics (sharing and copying need an Activity, so the Activity provides those two)
+    fun shareLog() {}
+    fun copyLog() {}
+    fun clearLog() {}
+    /** Destroys the machine at its provider (stopping the charges) and removes it from the app. */
+    fun deleteMachine(id: String) {}
 }

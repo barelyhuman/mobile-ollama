@@ -15,15 +15,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
 
       # Also validates gradle-wrapper.jar against Gradle's published checksums.
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
+
+      # Robolectric downloads a ~150 MB Android framework jar on first use, and Maven Central rate-limits CI
+      # machines (HTTP 429), which failed every UI test once. Keep it between runs.
+      - name: Cache Robolectric's Android framework jar
+        uses: actions/cache@v5
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
 
       - name: Agent, runner and eval unit tests
         run: ./gradlew :agent:test :runner:test :bootstrap:test :evals:test
@@ -41,9 +49,18 @@ jobs:
       - name: Build debug APK
         run: ./gradlew assembleDebug
 
+      # Android's asset packaging once renamed and unpacked the runner file, so the app could not find it on a phone.
+      # Unit tests use a fake runner, so check the real APK: the runner must be in it, still a gzip file.
+      - name: Check the runner program is inside the APK
+        run: |
+          unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -E "assets/runner-dist.bin" 
+          magic=$(unzip -p app/build/outputs/apk/debug/app-debug.apk assets/runner-dist.bin | head -c 2 | od -An -tx1 | tr -d ' \n')
+          echo "first bytes: $magic"
+          test "$magic" = "1f8b"
+
       - name: Upload test and lint reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: reports
           path: |
@@ -60,7 +77,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Upload debug APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: mobile-ollama-debug-${{ github.sha }}
           path: app/build/outputs/apk/debug/*.apk
@@ -72,14 +89,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
 
       - name: Start sshd and authorize a test key
         run: |

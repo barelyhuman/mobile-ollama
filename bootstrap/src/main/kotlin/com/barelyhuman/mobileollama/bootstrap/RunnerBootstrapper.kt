@@ -187,7 +187,7 @@ class RunnerBootstrapper(
         private val UNPACK = """
             rm -rf /opt/mobile-ollama-runner
             install -d -m 755 /opt/mobile-ollama-runner
-            tar xzf /tmp/mobile-ollama-runner.tar.gz -C /opt/mobile-ollama-runner --strip-components=1
+            tar xf /tmp/mobile-ollama-runner.tar.gz -C /opt/mobile-ollama-runner --strip-components=1 # GNU tar detects gzip or plain tar itself
             chown -R root:root /opt/mobile-ollama-runner
             chmod +x /opt/mobile-ollama-runner/bin/runner
             rm -f /tmp/mobile-ollama-runner.tar.gz
