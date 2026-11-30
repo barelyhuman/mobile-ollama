@@ -30,8 +30,14 @@ import kotlin.coroutines.coroutineContext
 
 class OllamaException(message: String, val status: Int? = null) : IOException(message)
 
+/**
+ * [capabilities] comes from /api/tags (for example completion, tools, thinking, vision). The agent needs tool calling,
+ * but an empty list means the server did not say (older or self-hosted Ollama), which is not the same as "no tools".
+ */
 @Serializable
-data class ModelInfo(val name: String, val size: Long? = null)
+data class ModelInfo(val name: String, val size: Long? = null, val capabilities: List<String> = emptyList()) {
+    val supportsTools: Boolean get() = capabilities.isEmpty() || "tools" in capabilities
+}
 
 @Serializable
 private data class TagsResponse(val models: List<ModelInfo> = emptyList())

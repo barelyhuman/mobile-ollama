@@ -53,7 +53,11 @@ fun ChatScreen(state: UiState, actions: AppActions) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        Header(chat.title, "${chat.model} · ${chat.workspaceLabel}", onTitleClick = { renaming = true }) {
+        Header(
+            chat.title, "${chat.model} ▾ · ${chat.workspaceLabel}",
+            onTitleClick = { renaming = true },
+            onSubtitleClick = { if (state.chatModelPickerOpen) actions.closeChatModelPicker() else actions.openChatModelPicker() },
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     if (chat.notes.isBlank()) "Notes" else "Notes ●",
@@ -68,6 +72,14 @@ fun ChatScreen(state: UiState, actions: AppActions) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+        }
+        if (state.chatModelPickerOpen) {
+            ModelPicker(
+                current = chat.model, models = state.models, loading = state.loadingModels, error = state.modelsError,
+                enabled = !state.running, onPick = actions::setThreadModel, onRetry = actions::refreshModels,
+                onClose = actions::closeChatModelPicker,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
+            )
         }
         if (renaming) {
             RenameField(

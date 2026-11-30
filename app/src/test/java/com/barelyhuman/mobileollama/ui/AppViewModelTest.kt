@@ -5,6 +5,8 @@ import com.barelyhuman.mobileollama.agent.ChatItem
 import com.barelyhuman.mobileollama.agent.Message
 import com.barelyhuman.mobileollama.agent.ModelClient
 import com.barelyhuman.mobileollama.agent.ModelInfo
+import com.barelyhuman.mobileollama.agent.OllamaException
+import com.barelyhuman.mobileollama.agent.MODEL_NAME_RULE
 import com.barelyhuman.mobileollama.agent.RemoteToolbox
 import com.barelyhuman.mobileollama.agent.ToolStatus
 import com.barelyhuman.mobileollama.agent.eval.ScriptedModel
@@ -80,6 +82,10 @@ class AppViewModelTest {
     private var toolboxHook: (RemoteEnvironment, String, String) -> RemoteToolbox = { env, token, ws -> RemoteToolbox(env.url, token, ws, env.certSha256.ifBlank { null }) }
     private var runner: RunnerServer? = null
     private var lastModel: ScriptedModel? = null
+    private val usedModels = mutableListOf<String>()
+    private var modelOverride: ModelClient? = null
+    private var listCalls = 0
+    private var listFailure: Exception? = null
     private val digitalOcean = FakeDigitalOcean()
     private val doLogin = SshKeyMaterial.generate(2048)
     private val doHost = SshKeyMaterial.generate(2048)
@@ -101,8 +107,11 @@ class AppViewModelTest {
         if (initial != null) settings.save(initial)
         val deps = AppDeps(
             threads = threads, settings = settings, secrets = secrets,
-            modelFactory = { _, _, _ -> ScriptedModel(scripts.removeFirst()).also { lastModel = it } as ModelClient },
-            listModels = { _, _ -> models },
+            modelFactory = { _, model, _ ->
+                usedModels += model
+                modelOverride ?: (ScriptedModel(scripts.removeFirst()).also { lastModel = it } as ModelClient)
+            },
+            listModels = { _, _ -> listCalls++; listFailure?.let { throw it }; models },
             environments = environments,
             runnerDist = { "dist".toByteArray() },
             sshConnect = { t, a, c -> connectHook(t, a, c) },
@@ -284,6 +293,161 @@ class AppViewModelTest {
         assertEquals(Screen.Threads, vm.state.value.screen)
         assertTrue(vm.state.value.threads.isEmpty())
         assertNull(threads.meta(id))
+    }
+
+    // ---------- choosing a model ----------
+
+    private fun TestScope.openedChat(vm: AppViewModel): String {
+        vm.newThread()
+        return vm.state.value.chat!!.threadId
+    }
+
+    @Test fun `the picker loads the models once and lists them`() = runTest {
+        val vm = newVm()
+        openedChat(vm)
+        vm.openChatModelPicker()
+        assertTrue(vm.state.value.chatModelPickerOpen)
+        awaitUntil("models") { vm.state.value.models.isNotEmpty() }
+        assertEquals(listOf("alpha", "zeta"), vm.state.value.models.map { it.name })
+        vm.closeChatModelPicker()
+        vm.openChatModelPicker()
+        advanceUntilIdle()
+        assertEquals("already loaded, so not fetched again", 1, listCalls)
+    }
+
+    @Test fun `switching the model changes what the next message is sent to, and keeps the conversation`() = runTest {
+        val vm = newVm()
+        val id = openedChat(vm)
+        scripts += listOf(Message.assistant("first answer"))
+        vm.send("hello")
+        advanceUntilIdle()
+        assertEquals(listOf("test-model"), usedModels)
+
+        vm.setThreadModel("  alpha:7b ")
+        assertEquals("alpha:7b", vm.state.value.chat!!.model)
+        assertFalse(vm.state.value.chatModelPickerOpen)
+        scripts += listOf(Message.assistant("second answer"))
+        vm.send("and now?")
+        advanceUntilIdle()
+        assertEquals(listOf("test-model", "alpha:7b"), usedModels)
+        // the earlier messages are still there and are what the new model is given
+        assertTrue(lastModel!!.received.first().any { it.content == "hello" })
+        assertTrue(lastModel!!.received.first().any { it.content == "first answer" })
+        assertEquals(listOf("user", "assistant", "user", "assistant"), threads.messages(id).map { it.role })
+    }
+
+    @Test fun `the chosen model is saved with the thread, shows in the list, and survives a restart`() = runTest {
+        val vm = newVm()
+        val id = openedChat(vm)
+        vm.setThreadModel("alpha")
+        assertEquals("alpha", threads.meta(id)!!.model)
+        assertEquals("alpha", vm.state.value.threads.single().model)
+        vm.closeChat()
+        vm.openThread(id)
+        assertEquals("alpha", vm.state.value.chat!!.model)
+        assertEquals("alpha", newVm().state.value.threads.single().model)
+    }
+
+    @Test fun `changing the model is not activity, so the thread keeps its place`() = runTest {
+        val vm = newVm()
+        val a = openedChat(vm); vm.closeChat()
+        vm.newThread(); val b = vm.state.value.chat!!.threadId; vm.closeChat()
+        assertEquals(listOf(b, a), vm.state.value.threads.map { it.id })
+        vm.openThread(a)
+        vm.setThreadModel("alpha")
+        vm.closeChat()
+        assertEquals(listOf(b, a), vm.state.value.threads.map { it.id })
+    }
+
+    @Test fun `the model cannot be switched while a reply is running`() = runTest {
+        val vm = newVm()
+        val id = openedChat(vm)
+        scripts += listOf(write("a.txt", "x"), Message.assistant("done"))
+        vm.send("write a file")
+        awaitUntil("approval") { vm.state.value.pendingApproval != null }
+        assertTrue(vm.state.value.running)
+        vm.openChatModelPicker()
+        assertFalse("the picker does not open mid-run", vm.state.value.chatModelPickerOpen)
+        vm.setThreadModel("alpha")
+        assertEquals("test-model", vm.state.value.chat!!.model)
+        assertEquals("test-model", threads.meta(id)!!.model)
+        vm.respond(false)
+        advanceUntilIdle()
+    }
+
+    @Test fun `invalid model names are ignored and good ones are trimmed`() = runTest {
+        val vm = newVm()
+        val id = openedChat(vm)
+        for (bad in listOf("", "   ", "has space", "semi;colon", "x".repeat(201))) vm.setThreadModel(bad)
+        assertEquals("test-model", threads.meta(id)!!.model)
+        vm.setThreadModel(" library/qwen3:8b ")
+        assertEquals("library/qwen3:8b", threads.meta(id)!!.model)
+    }
+
+    @Test fun `a failed model list is reported on its own, keeps the old list and can be retried`() = runTest {
+        val vm = newVm()
+        openedChat(vm)
+        vm.openChatModelPicker()
+        awaitUntil("models") { vm.state.value.models.isNotEmpty() }
+        listFailure = java.io.IOException("offline")
+        vm.refreshModels()
+        awaitUntil("error") { vm.state.value.modelsError != null }
+        assertEquals("offline", vm.state.value.modelsError)
+        assertEquals("the chat's own error is untouched", null, vm.state.value.error)
+        assertEquals("the list we had is kept", 2, vm.state.value.models.size)
+        listFailure = null
+        vm.refreshModels()
+        awaitUntil("recovered") { vm.state.value.modelsError == null }
+    }
+
+    @Test fun `an unknown model gets a friendly message pointing at the picker`() = runTest {
+        val vm = newVm()
+        openedChat(vm)
+        vm.setThreadModel("ghost:1b")
+        modelOverride = object : ModelClient {
+            override suspend fun chat(messages: List<Message>, tools: List<kotlinx.serialization.json.JsonObject>, onText: (String) -> Unit): com.barelyhuman.mobileollama.agent.ModelReply =
+                throw OllamaException("HTTP 404: model 'ghost:1b' not found", 404)
+        }
+        vm.send("hello")
+        awaitUntil("error") { vm.state.value.error != null && !vm.state.value.running }
+        assertEquals("Model 'ghost:1b' isn't available on this server. Tap the model name at the top to pick another.", vm.state.value.error)
+    }
+
+    @Test fun `other model errors are shown as they are`() = runTest {
+        val vm = newVm()
+        openedChat(vm)
+        modelOverride = object : ModelClient {
+            override suspend fun chat(messages: List<Message>, tools: List<kotlinx.serialization.json.JsonObject>, onText: (String) -> Unit): com.barelyhuman.mobileollama.agent.ModelReply =
+                throw OllamaException("HTTP 500: out of memory", 500)
+        }
+        vm.send("hello")
+        awaitUntil("error") { vm.state.value.error != null && !vm.state.value.running }
+        assertEquals("HTTP 500: out of memory", vm.state.value.error)
+    }
+
+    @Test fun `a custom default model is saved trimmed and an invalid one is refused`() = runTest {
+        val vm = newVm()
+        vm.openSettings()
+        vm.saveSettings(AppSettings(defaultModel = "bad name"), "k")
+        assertEquals(MODEL_NAME_RULE, vm.state.value.settingsMessage)
+        assertEquals(Screen.Settings, vm.state.value.screen)
+        vm.saveSettings(AppSettings(defaultModel = " my-custom:3b "), "k")
+        assertEquals("my-custom:3b", vm.state.value.settings.defaultModel)
+        assertEquals("my-custom:3b", newVm().state.value.settings.defaultModel)
+        vm.newThread()
+        assertEquals("a new thread uses the default", "my-custom:3b", vm.state.value.chat!!.model)
+    }
+
+    @Test fun `changing the server clears the model list, keeping it otherwise`() = runTest {
+        val vm = newVm()
+        vm.openSettings()
+        vm.refreshModels()
+        awaitUntil("models") { vm.state.value.models.isNotEmpty() }
+        vm.saveSettings(AppSettings(defaultModel = "x"), "k") // same server
+        assertEquals(2, vm.state.value.models.size)
+        vm.openSettings()
+        vm.saveSettings(AppSettings(baseUrl = "http://192.168.1.5:11434", defaultModel = "x"), "")
+        assertTrue("another server has other models", vm.state.value.models.isEmpty())
     }
 
     // ---------- renaming threads ----------

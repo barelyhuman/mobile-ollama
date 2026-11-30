@@ -98,4 +98,16 @@ class MemoryAndSettingsTest {
         assertEquals(ToolStatus.Error, tool.status)
         assertEquals("path=a", tool.summary)
     }
+
+    @Test fun `model names accept real ollama names and reject anything else`() {
+        for (ok in listOf("glm-5.2", "gpt-oss:120b", "library/qwen3:8b", "deepseek-v4.1-flash:1017", "hf.co/user/model@q4+x", "m")) assertTrue(ok, isValidModelName(ok))
+        for (bad in listOf("", " ", "has space", "tab\tname", "semi;colon", "quote\"", "new\nline", "x".repeat(201), "emoji😀")) assertTrue("'$bad'", !isValidModelName(bad))
+    }
+
+    @Test fun `a default model with an invalid name is rejected with the rule, and blank means ask each time`() {
+        assertEquals(MODEL_NAME_RULE, AppSettings(defaultModel = "bad name").validationError())
+        assertNull(AppSettings(defaultModel = "glm-5.2").validationError())
+        assertNull(AppSettings(defaultModel = "").validationError())
+    }
 }
+

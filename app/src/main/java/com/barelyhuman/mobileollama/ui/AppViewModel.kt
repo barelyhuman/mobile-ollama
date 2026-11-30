@@ -17,6 +17,7 @@ import com.barelyhuman.mobileollama.agent.Decision
 import com.barelyhuman.mobileollama.agent.DefaultPrompt
 import com.barelyhuman.mobileollama.agent.FinishReason
 import com.barelyhuman.mobileollama.agent.Message
+import com.barelyhuman.mobileollama.agent.isValidModelName
 import com.barelyhuman.mobileollama.agent.RemoteToolbox
 import com.barelyhuman.mobileollama.agent.ToolException
 import com.barelyhuman.mobileollama.agent.ModelClient
@@ -234,13 +235,13 @@ class AppViewModel(
             workspace = meta.workspace,
             workspaceLabel = workspaceLabel(meta.workspace),
         )
-        _state.update { it.copy(screen = Screen.Chat, chat = chat, running = false, pendingApproval = null, error = null) }
+        _state.update { it.copy(screen = Screen.Chat, chat = chat, running = false, pendingApproval = null, error = null, chatModelPickerOpen = false) }
     }
 
     override fun closeChat() {
         stop()
         activeThread = null
-        _state.update { it.copy(screen = Screen.Threads, chat = null, running = false, pendingApproval = null, threads = deps.threads.list()) }
+        _state.update { it.copy(screen = Screen.Threads, chat = null, running = false, pendingApproval = null, chatModelPickerOpen = false, threads = deps.threads.list()) }
     }
 
     override fun deleteThread(id: String) {
@@ -285,7 +286,14 @@ class AppViewModel(
         }
         deps.settings.save(clean)
         deps.secrets.put(Backend(clean.baseUrl).secretName, key)
-        _state.update { it.copy(settings = clean, apiKey = key, screen = Screen.Threads, settingsMessage = null, error = null) }
+        val serverChanged = clean.baseUrl != _state.value.settings.baseUrl
+        _state.update {
+            it.copy(
+                settings = clean, apiKey = key, screen = Screen.Threads, settingsMessage = null, error = null,
+                // Another server has other models; the old list would be misleading.
+                models = if (serverChanged) emptyList() else it.models, modelsError = if (serverChanged) null else it.modelsError,
+            )
+        }
     }
 
     override fun testConnection(settings: AppSettings, apiKey: String) {
@@ -307,16 +315,45 @@ class AppViewModel(
                 val models = deps.listModels(settings, apiKey.ifBlank { null }).sortedBy { it.name }
                 _state.update {
                     it.copy(
-                        models = models, loadingModels = false,
+                        models = models, loadingModels = false, modelsError = null,
                         settingsMessage = if (it.screen == Screen.Settings) "Connected: ${models.size} models available" else it.settingsMessage,
                     )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.update { it.copy(loadingModels = false) }
-                onError(e.message ?: "Could not connect")
+                // Keep any list we already have; a failed refresh should not empty the picker.
+                val message = e.message ?: "Could not connect"
+                _state.update { it.copy(loadingModels = false, modelsError = message) }
+                onError(message)
             }
+        }
+    }
+
+    override fun refreshModels() {
+        val s = _state.value
+        loadModels(s.settings, s.apiKey) {}
+    }
+
+    override fun openChatModelPicker() {
+        val s = _state.value
+        if (s.chat == null || s.running) return
+        _state.update { it.copy(chatModelPickerOpen = true) }
+        if (s.models.isEmpty() || s.modelsError != null) refreshModels()
+    }
+
+    override fun closeChatModelPicker() = _state.update { it.copy(chatModelPickerOpen = false) }
+
+    /** Changes the model this thread uses from the next message on. The conversation so far is kept and replayed to it. */
+    override fun setThreadModel(model: String) {
+        val s = _state.value
+        val chat = s.chat ?: return
+        val clean = model.trim()
+        if (s.running || !isValidModelName(clean)) return
+        deps.threads.setModel(chat.threadId, clean)
+        log("thread", "model for thread ${chat.threadId} changed from ${chat.model} to $clean")
+        _state.update { st ->
+            st.copy(chatModelPickerOpen = false, threads = deps.threads.list(), chat = st.chat?.copy(model = clean))
         }
     }
 
@@ -749,11 +786,18 @@ class AppViewModel(
                     FinishReason.MAX_STEPS -> "Stopped: reached the step limit."
                     FinishReason.LOOP -> "Stopped: the model kept repeating the same call."
                     FinishReason.EMPTY_REPLY -> "The model returned an empty reply."
-                    FinishReason.MODEL_ERROR -> e.error ?: "Request failed"
+                    FinishReason.MODEL_ERROR -> friendlyModelError(e.error, _state.value.chat?.model)
                 }
                 if (msg != null) _state.update { it.copy(error = msg) }
             }
         }
+    }
+
+    /** A model the server does not have is the most likely first-request failure after typing a custom name. */
+    private fun friendlyModelError(raw: String?, model: String?): String {
+        val text = raw ?: "Request failed"
+        val missing = text.contains("404") || text.contains("not found", ignoreCase = true)
+        return if (missing && model != null) "Model '$model' isn't available on this server. Tap the model name at the top to pick another." else text
     }
 
     /** The streamed bubble becomes the final message; replies that arrived without deltas are added whole. */

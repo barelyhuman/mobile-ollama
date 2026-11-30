@@ -129,5 +129,25 @@ class ThreadStoreTest {
         s.setTitle(t.id, "New name")
         assertEquals("New name", FileThreadStore(File(tmp.root, "threads")).meta(t.id)!!.title)
     }
+
+    @Test fun `changing a thread's model is saved, trimmed, and keeps its place in the list`() {
+        val s = store()
+        val a = s.create("old-model", "u", "A")
+        val b = s.create("m", "u", "B")
+        val before = s.meta(a.id)!!.updatedAt
+        s.setModel(a.id, "  new-model:7b ")
+        assertEquals("new-model:7b", s.meta(a.id)!!.model)
+        assertEquals("not activity, so no reordering", before, s.meta(a.id)!!.updatedAt)
+        assertEquals(listOf(b.id, a.id), s.list().map { it.id })
+        assertEquals("new-model:7b", FileThreadStore(File(tmp.root, "threads")).meta(a.id)!!.model) // survives reopening
+    }
+
+    @Test fun `a blank model or an unknown thread changes nothing`() {
+        val s = store()
+        val t = s.create("keep", "u")
+        s.setModel(t.id, "   ")
+        s.setModel("no-such-thread", "x")
+        assertEquals("keep", s.meta(t.id)!!.model)
+    }
 }
 

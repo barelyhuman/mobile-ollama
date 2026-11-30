@@ -1,6 +1,7 @@
 package com.barelyhuman.mobileollama.ui
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -16,6 +17,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import com.barelyhuman.mobileollama.agent.AppSettings
 import com.barelyhuman.mobileollama.agent.ChatItem
+import com.barelyhuman.mobileollama.agent.ModelInfo
 import com.barelyhuman.mobileollama.agent.ToolStatus
 import com.barelyhuman.mobileollama.agent.thread.ThreadMeta
 import com.barelyhuman.mobileollama.bootstrap.SshAuth
@@ -46,6 +48,10 @@ private class Recorder : AppActions {
     override fun openRemoteSetup() { calls += "openRemoteSetup" }
     override fun testEnvironment(id: String) { calls += "test:$id" }
     override fun removeEnvironment(id: String) { calls += "remove:$id" }
+    override fun openChatModelPicker() { calls += "openModelPicker" }
+    override fun closeChatModelPicker() { calls += "closeModelPicker" }
+    override fun setThreadModel(model: String) { calls += "setModel:$model" }
+    override fun refreshModels() { calls += "refreshModels" }
     override fun renameThread(id: String, title: String) { calls += "rename:$id:$title" }
     override fun openDigitalOcean() { calls += "openDigitalOcean" }
     override fun connectDigitalOcean(token: String) { calls += "connectDo:$token" }
@@ -477,6 +483,164 @@ class ScreensTest {
     @Test fun `other screens have no rename icon in their header`() {
         rule.setContent { MobileOllamaTheme { SettingsScreen(UiState(apiKey = "k"), Recorder()) } }
         rule.onNodeWithContentDescription("Rename thread").assertDoesNotExist()
+    }
+
+    // ---- choosing a model ----
+
+    private val glm = ModelInfo("glm-5.2", 755_000_000_000, listOf("completion", "tools", "thinking"))
+    private val classifier = ModelInfo("clef:27b", 55_000_000_000, listOf("decision", "vision"))
+    private val unknown = ModelInfo("old-server-model")
+
+    private fun picking(
+        models: List<ModelInfo> = listOf(glm, classifier, unknown),
+        open: Boolean = true, running: Boolean = false, error: String? = null, loading: Boolean = false,
+    ) = UiState(
+        screen = Screen.Chat, apiKey = "k", models = models, chatModelPickerOpen = open, running = running,
+        modelsError = error, loadingModels = loading,
+        chat = ChatState("t1", "Fix the typo", "glm-5.2", emptyList(), ""),
+    )
+
+    @Test fun `the model in a chat's header opens the picker, and the title still renames`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { ChatScreen(picking(open = false), rec) } }
+        rule.onNodeWithText("glm-5.2 ▾ · This phone").performClick()
+        assertEquals(listOf("openModelPicker"), rec.calls)
+        rule.onNodeWithTag("rename-field").assertDoesNotExist() // tapping the model is not tapping the title
+        rule.onNodeWithContentDescription("Rename thread").performClick()
+        rule.onNodeWithTag("rename-field").assertExists()
+    }
+
+    @Test fun `the picker lists the models, marks the current one and picks another`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { ChatScreen(picking(), rec) } }
+        rule.onNodeWithText("glm-5.2").assertExists()
+        rule.onNodeWithText("755 GB").assertExists()
+        rule.onNodeWithText("✓").assertExists() // exactly the current model
+        rule.onNodeWithText("old-server-model").performClick()
+        assertEquals(listOf("setModel:old-server-model"), rec.calls)
+    }
+
+    @Test fun `a model that lists capabilities without tools is shown but cannot be picked`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { ChatScreen(picking(), rec) } }
+        rule.onNodeWithText("no tool support").assertExists()
+        rule.onNodeWithText("clef:27b").assertIsNotEnabled()
+        rule.onNodeWithText("old-server-model").assertIsEnabled() // no capability list means unknown, not unsupported
+        rule.onNodeWithText("glm-5.2").assertIsEnabled()
+        rule.onNodeWithText("clef:27b", useUnmergedTree = true).performClick()
+        assertTrue("a disabled row does nothing", rec.calls.isEmpty())
+    }
+
+    @Test fun `custom lets you type a model name right in the picker`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { ChatScreen(picking(), rec) } }
+        rule.onNodeWithTag("custom-model-field").assertDoesNotExist()
+        rule.onNodeWithText("Custom…").performClick()
+        rule.onNodeWithTag("custom-model-field").performTextInput("  my-model:7b ")
+        rule.onNodeWithText("Use").performClick()
+        assertEquals(listOf("setModel:my-model:7b"), rec.calls)
+    }
+
+    @Test fun `an invalid custom name explains the rule and cannot be used`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { ChatScreen(picking(), rec) } }
+        rule.onNodeWithText("Custom…").performClick()
+        rule.onNodeWithText("Use").assertIsNotEnabled() // empty
+        rule.onNodeWithTag("custom-model-field").performTextInput("not valid!")
+        rule.onNodeWithText("Model names use letters, digits and . _ : / @ + -").assertExists()
+        rule.onNodeWithText("Use").assertIsNotEnabled()
+        assertTrue(rec.calls.isEmpty())
+    }
+
+    @Test fun `an empty or failed list still offers retry and custom`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { ChatScreen(picking(models = emptyList()), rec) } }
+        rule.onNodeWithText("No models listed.").assertExists()
+        rule.onNodeWithText("Retry").performClick()
+        rule.onNodeWithText("Custom…").assertExists()
+        assertEquals(listOf("refreshModels"), rec.calls)
+    }
+
+    @Test fun `a load error is shown with retry and does not hide the models already there`() {
+        rule.setContent { MobileOllamaTheme { ChatScreen(picking(error = "offline"), Recorder()) } }
+        rule.onNodeWithText("offline").assertExists()
+        rule.onNodeWithText("Retry").assertExists()
+        rule.onNodeWithText("glm-5.2").assertExists()
+    }
+
+    @Test fun `while loading the picker says so`() {
+        rule.setContent { MobileOllamaTheme { ChatScreen(picking(models = emptyList(), loading = true), Recorder()) } }
+        rule.onNodeWithText("Loading models…").assertExists()
+        rule.onNodeWithText("No models listed.").assertDoesNotExist()
+    }
+
+    @Test fun `during a reply the picker is disabled and says why`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { ChatScreen(picking(running = true), rec) } }
+        rule.onNodeWithText("Wait for the current reply to finish before switching models.").assertExists()
+        rule.onNodeWithText("old-server-model").assertIsNotEnabled()
+        rule.onNodeWithText("Custom…").assertIsNotEnabled()
+        assertTrue(rec.calls.isEmpty())
+    }
+
+    @Test fun `close hides the picker`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { ChatScreen(picking(), rec) } }
+        rule.onNodeWithText("Close").performClick()
+        assertEquals(listOf("closeModelPicker"), rec.calls)
+    }
+
+    // ---- the default model in Settings ----
+
+    @Test fun `settings shows the default as a picker row, not a text box, and blank means ask each time`() {
+        rule.setContent { MobileOllamaTheme { SettingsScreen(UiState(apiKey = "k", models = listOf(glm)), Recorder()) } }
+        rule.onNodeWithText("Ask me each time").assertExists()
+        rule.onNodeWithText("For new threads").assertExists()
+        rule.onNodeWithText("Model for new threads").assertDoesNotExist() // the old free-text field is gone
+    }
+
+    @Test fun `picking a default model in settings is what Save sends`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { SettingsScreen(UiState(apiKey = "k", models = listOf(glm, classifier)), rec) } }
+        rule.onNodeWithText("Ask me each time").performClick()
+        rule.onNodeWithText("glm-5.2").performClick()
+        rule.onNodeWithText("glm-5.2").assertExists() // now the summary
+        rule.onNodeWithText("Save").performClick()
+        assertEquals("glm-5.2", rec.saved!!.first.defaultModel)
+    }
+
+    @Test fun `a custom default typed in settings is saved, and ask each time clears it`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { SettingsScreen(UiState(apiKey = "k", models = listOf(glm)), rec) } }
+        rule.onNodeWithText("Ask me each time").performClick()
+        rule.onNodeWithText("Custom…").performClick()
+        rule.onNodeWithTag("custom-model-field").performTextInput("llama3.3:70b")
+        rule.onNodeWithText("Use").performClick()
+        rule.onNodeWithText("Save").performClick()
+        assertEquals("llama3.3:70b", rec.saved!!.first.defaultModel)
+
+        val rec2 = Recorder()
+        rule.setContent { MobileOllamaTheme { SettingsScreen(UiState(apiKey = "k", models = listOf(glm), settings = AppSettings(defaultModel = "glm-5.2")), rec2) } }
+        rule.onAllNodesWithText("glm-5.2")[0].performClick() // open from the summary row
+        rule.onNodeWithText("Ask me each time").performClick()
+        rule.onNodeWithText("Save").performClick()
+        assertEquals("", rec2.saved!!.first.defaultModel)
+    }
+
+    @Test fun `opening the settings picker with no models loads them, and a custom current model is shown as such`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { SettingsScreen(UiState(apiKey = "k", settings = AppSettings(defaultModel = "mine:1b")), rec) } }
+        rule.onNodeWithText("mine:1b").performClick() // the summary row
+        assertEquals(listOf("refreshModels"), rec.calls)
+        rule.onNodeWithText("custom").assertExists()
+        rule.onNodeWithText("✓").assertExists()
+    }
+
+    @Test fun `a model without tools cannot become the default`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { SettingsScreen(UiState(apiKey = "k", models = listOf(glm, classifier)), rec) } }
+        rule.onNodeWithText("Ask me each time").performClick()
+        rule.onNodeWithText("clef:27b").assertIsNotEnabled()
     }
 }
 

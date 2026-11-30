@@ -38,14 +38,21 @@ import androidx.compose.ui.unit.sp
 val Rounded = RoundedCornerShape(8.dp)
 
 @Composable
-fun Header(title: String, subtitle: String? = null, onTitleClick: (() -> Unit)? = null, trailing: @Composable () -> Unit = {}) {
+fun Header(
+    title: String,
+    subtitle: String? = null,
+    onTitleClick: (() -> Unit)? = null,
+    onSubtitleClick: (() -> Unit)? = null,
+    trailing: @Composable () -> Unit = {},
+) {
     Column {
         Box(Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp, top = 12.dp, bottom = 12.dp)) {
-            Column(
-                Modifier.align(Alignment.CenterStart).padding(end = 96.dp)
-                    .let { if (onTitleClick != null) it.clickable(onClick = onTitleClick) else it },
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.align(Alignment.CenterStart).padding(end = 96.dp)) {
+                // The title and the subtitle are separate tap targets: rename and change model.
+                Row(
+                    Modifier.let { if (onTitleClick != null) it.clickable(onClick = onTitleClick) else it },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
                     if (onTitleClick != null) {
                         Icon(
@@ -54,7 +61,12 @@ fun Header(title: String, subtitle: String? = null, onTitleClick: (() -> Unit)? 
                         )
                     }
                 }
-                subtitle?.let { Text(it, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1) }
+                subtitle?.let {
+                    Text(
+                        it, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                        modifier = Modifier.let { m -> if (onSubtitleClick != null) m.clickable(onClickLabel = "Change model", onClick = onSubtitleClick) else m },
+                    )
+                }
             }
             Box(Modifier.align(Alignment.CenterEnd)) { trailing() }
         }

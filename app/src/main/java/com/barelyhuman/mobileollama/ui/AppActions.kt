@@ -9,6 +9,12 @@ interface AppActions {
     fun dismissWorkspacePicker() {}
     fun createThread(model: String) {}
     fun dismissModelPicker() {}
+
+    // Changing a thread's model, and loading the list of models
+    fun openChatModelPicker() {}
+    fun closeChatModelPicker() {}
+    fun setThreadModel(model: String) {}
+    fun refreshModels() {}
     fun openThread(id: String) {}
     fun deleteThread(id: String) {}
     fun renameThread(id: String, title: String) {}

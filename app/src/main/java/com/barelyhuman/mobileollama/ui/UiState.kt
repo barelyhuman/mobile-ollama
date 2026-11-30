@@ -77,6 +77,10 @@ data class UiState(
     val models: List<ModelInfo> = emptyList(),
     val loadingModels: Boolean = false,
     val modelPickerOpen: Boolean = false,
+    /** The picker under a chat's header, for switching that thread's model. */
+    val chatModelPickerOpen: Boolean = false,
+    /** Why the model list could not be loaded. Kept apart from [error], which belongs to the chat or thread list. */
+    val modelsError: String? = null,
     val workspacePickerOpen: Boolean = false,
     val chat: ChatState? = null,
     val running: Boolean = false,

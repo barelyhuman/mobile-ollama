@@ -22,6 +22,7 @@ data class AppSettings(
     fun validationError(): String? = when {
         !(baseUrl.startsWith("https://") || baseUrl.startsWith("http://")) -> "Server URL must start with http:// or https://"
         baseUrl.substringAfter("://").isBlank() -> "Server URL is missing a host"
+        defaultModel.isNotBlank() && !isValidModelName(defaultModel) -> MODEL_NAME_RULE
         else -> null
     }
 

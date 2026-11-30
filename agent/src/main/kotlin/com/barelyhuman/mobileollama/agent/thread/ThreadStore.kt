@@ -76,6 +76,11 @@ class FileThreadStore(
         meta(id)?.let { writeMeta(it.copy(title = title.trim().ifEmpty { it.title })) }
     }
 
+    /** Changes the model future messages use. Like a rename, it is not activity: the thread keeps its place in the list. */
+    @Synchronized fun setModel(id: String, model: String) {
+        meta(id)?.let { if (model.isNotBlank()) writeMeta(it.copy(model = model.trim())) }
+    }
+
     @Synchronized fun delete(id: String) {
         dir(id).deleteRecursively()
     }

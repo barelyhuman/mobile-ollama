@@ -122,4 +122,16 @@ class OllamaModelClientTest {
         }
         assertEquals(1, server.requestCount)
     }
+
+    @Test fun `model capabilities are read when the server sends them and absent ones mean unknown`() = runTest {
+        server.enqueue(MockResponse().setBody(
+            """{"models":[{"name":"glm","capabilities":["completion","tools","thinking"]},{"name":"clef","capabilities":["decision","vision"]},{"name":"old-server-model"}]}""",
+        ))
+        val (tools, noTools, unknown) = client().listModels()
+        assertEquals(listOf("completion", "tools", "thinking"), tools.capabilities)
+        assertTrue(tools.supportsTools)
+        assertTrue("a model that lists capabilities without tools cannot run the agent", !noTools.supportsTools)
+        assertTrue("no capability list is unknown, so it stays usable", unknown.capabilities.isEmpty() && unknown.supportsTools)
+    }
 }
+

@@ -53,6 +53,7 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
     var temperature by remember { mutableStateOf(state.settings.temperature.toString()) }
     var maxSteps by remember { mutableStateOf(state.settings.maxSteps.toString()) }
     var numberError by remember { mutableStateOf<String?>(null) }
+    var modelPickerOpen by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf<RemoteEnvironment?>(null) }
 
     /** Reads the form; null (and an inline message) if a number is not a number. */
@@ -119,27 +120,28 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
             }
             item {
                 Column(Modifier.padding(top = 16.dp)) { SectionLabel("Default model") }
-                OutlinedTextField(
-                    value = model, onValueChange = { model = it }, label = { Text("Model for new threads") },
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true, shape = Rounded,
-                    placeholder = { Text("Leave empty to choose each time") },
-                )
-            }
-            if (state.models.isNotEmpty()) {
-                item {
-                    Text(
-                        "Available: " + state.models.take(12).joinToString(", ") { it.name } + if (state.models.size > 12) ", …" else "",
-                        fontSize = 13.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Row(Modifier.padding(top = 4.dp)) {
-                        state.models.take(4).forEach { m ->
-                            Text(
-                                m.name,
-                                Modifier.clickable { model = m.name }.padding(end = 16.dp, top = 8.dp, bottom = 8.dp),
-                                fontSize = 13.sp,
-                            )
+                Surface(
+                    onClick = {
+                        modelPickerOpen = !modelPickerOpen
+                        if (modelPickerOpen && state.models.isEmpty()) actions.refreshModels()
+                    },
+                    shape = Rounded, color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline), modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                ) {
+                    Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(model.ifBlank { "Ask me each time" }, fontSize = 15.sp)
+                            Text("For new threads", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        Text(if (modelPickerOpen) "▴" else "▾", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                }
+                if (modelPickerOpen) {
+                    ModelPicker(
+                        current = model, models = state.models, loading = state.loadingModels, error = state.modelsError,
+                        noneLabel = "Ask me each time", onPick = { model = it; modelPickerOpen = false }, onRetry = actions::refreshModels,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
                 }
             }
             item {
