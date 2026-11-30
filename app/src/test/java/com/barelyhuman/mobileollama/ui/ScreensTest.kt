@@ -609,7 +609,7 @@ class ScreensTest {
         assertEquals("glm-5.2", rec.saved!!.first.defaultModel)
     }
 
-    @Test fun `a custom default typed in settings is saved, and ask each time clears it`() {
+    @Test fun `a custom default typed in settings is saved`() {
         val rec = Recorder()
         rule.setContent { MobileOllamaTheme { SettingsScreen(UiState(apiKey = "k", models = listOf(glm)), rec) } }
         rule.onNodeWithText("Ask me each time").performClick()
@@ -618,13 +618,15 @@ class ScreensTest {
         rule.onNodeWithText("Use").performClick()
         rule.onNodeWithText("Save").performClick()
         assertEquals("llama3.3:70b", rec.saved!!.first.defaultModel)
+    }
 
-        val rec2 = Recorder()
-        rule.setContent { MobileOllamaTheme { SettingsScreen(UiState(apiKey = "k", models = listOf(glm), settings = AppSettings(defaultModel = "glm-5.2")), rec2) } }
-        rule.onAllNodesWithText("glm-5.2")[0].performClick() // open from the summary row
+    @Test fun `choosing ask me each time clears the default`() {
+        val rec = Recorder()
+        rule.setContent { MobileOllamaTheme { SettingsScreen(UiState(apiKey = "k", models = listOf(glm), settings = AppSettings(defaultModel = "glm-5.2")), rec) } }
+        rule.onNodeWithText("glm-5.2").performClick() // the summary row opens the picker
         rule.onNodeWithText("Ask me each time").performClick()
         rule.onNodeWithText("Save").performClick()
-        assertEquals("", rec2.saved!!.first.defaultModel)
+        assertEquals("", rec.saved!!.first.defaultModel)
     }
 
     @Test fun `opening the settings picker with no models loads them, and a custom current model is shown as such`() {
