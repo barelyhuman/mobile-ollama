@@ -112,7 +112,7 @@ class ScreensTest {
         }
         rule.onNodeWithText("make hello.txt").assertIsDisplayed()
         rule.onNodeWithText("write_file").assertIsDisplayed()
-        rule.onNodeWithText("ALLOW WRITE_FILE?").assertIsDisplayed()
+        rule.onNodeWithText("[ ALLOW WRITE_FILE? ]").assertIsDisplayed()
         rule.onNodeWithText("Allow").performClick()
         rule.onNodeWithText("Deny").performClick()
         assertEquals(listOf("respond:true", "respond:false"), rec.calls)

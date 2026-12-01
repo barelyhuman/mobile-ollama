@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.HorizontalDivider
@@ -31,11 +31,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-val Rounded = RoundedCornerShape(8.dp)
+val Rounded = RectangleShape
 
 @Composable
 fun Header(title: String, subtitle: String? = null, onTitleClick: (() -> Unit)? = null, trailing: @Composable () -> Unit = {}) {
@@ -46,7 +47,10 @@ fun Header(title: String, subtitle: String? = null, onTitleClick: (() -> Unit)? 
                     .let { if (onTitleClick != null) it.clickable(onClick = onTitleClick) else it },
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                    Text(
+                        title, fontSize = 22.sp, lineHeight = 22.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Black,
+                        letterSpacing = (-0.8).sp, maxLines = 1, modifier = Modifier.weight(1f, fill = false),
+                    )
                     if (onTitleClick != null) {
                         Icon(
                             Icons.Default.Edit, contentDescription = "Rename thread",
@@ -54,21 +58,21 @@ fun Header(title: String, subtitle: String? = null, onTitleClick: (() -> Unit)? 
                         )
                     }
                 }
-                subtitle?.let { Text(it, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1) }
+                subtitle?.let { Text(it, fontSize = 11.sp, letterSpacing = 0.8.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1) }
             }
             Box(Modifier.align(Alignment.CenterEnd)) { trailing() }
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        HorizontalDivider(thickness = 2.dp, color = MaterialTheme.colorScheme.onBackground)
     }
 }
 
 @Composable
 fun SectionLabel(text: String, modifier: Modifier = Modifier) {
     Text(
-        text.uppercase(),
+        "[ ${text.uppercase()} ]",
         modifier = modifier,
-        fontSize = 12.sp,
-        letterSpacing = 1.2.sp,
+        fontSize = 11.sp,
+        letterSpacing = 1.4.sp,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
