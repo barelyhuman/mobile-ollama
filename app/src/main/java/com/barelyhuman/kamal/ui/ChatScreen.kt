@@ -104,7 +104,7 @@ fun ChatScreen(state: UiState, actions: AppActions) {
                 item { Text(err, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        HorizontalDivider(thickness = 2.dp, color = MaterialTheme.colorScheme.onBackground)
         state.pendingApproval?.let { ApprovalBar(it, onAllow = { actions.respond(true) }, onDeny = { actions.respond(false) }) }
         Row(
             Modifier.fillMaxWidth().padding(16.dp),
