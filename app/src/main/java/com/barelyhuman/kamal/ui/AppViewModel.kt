@@ -295,6 +295,13 @@ class AppViewModel(
         _state.update { it.copy(settings = clean, apiKey = key, screen = Screen.Threads, settingsMessage = null, error = null) }
     }
 
+    override fun setAlwaysAllow(on: Boolean) {
+        val updated = _state.value.settings.copy(alwaysAllow = on)
+        deps.settings.save(updated)
+        _state.update { it.copy(settings = updated) }
+        if (on) approval?.complete(Decision.Allow) // an approval already on screen would otherwise stay there
+    }
+
     override fun testConnection(settings: AppSettings, apiKey: String) {
         val clean = settings.coerced()
         val key = apiKey.trim()

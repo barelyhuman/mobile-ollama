@@ -35,6 +35,8 @@ private class Recorder : AppActions {
     var form: SetupForm? = null
     val calls = mutableListOf<String>()
     var saved: Pair<AppSettings, String>? = null
+    var alwaysAllow: Boolean? = null
+    override fun setAlwaysAllow(on: Boolean) { alwaysAllow = on }
     override fun newThread() { calls += "newThread" }
     override fun openThread(id: String) { calls += "open:$id" }
     override fun openSettings() { calls += "openSettings" }
@@ -144,6 +146,7 @@ class ScreensTest {
         rule.setContent { KamalTheme { SettingsScreen(UiState(apiKey = "old"), rec) } }
         rule.onNode(hasSetTextAction() and hasText("Server URL")).performTextReplacement("https://my.server")
         rule.onNodeWithText("Always allow").performClick()
+        assertEquals(true, rec.alwaysAllow) // applied on tap, before Save
         rule.onNodeWithText("Save").performClick()
         val (settings, key) = rec.saved!!
         assertEquals("https://my.server", settings.baseUrl)

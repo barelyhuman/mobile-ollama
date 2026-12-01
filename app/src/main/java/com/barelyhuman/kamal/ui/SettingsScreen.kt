@@ -162,13 +162,13 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
             item {
                 Column(Modifier.padding(top = 16.dp)) { SectionLabel("Approvals") }
                 Row(
-                    Modifier.fillMaxWidth().toggleable(alwaysAllow, role = Role.Switch) { alwaysAllow = it }.padding(top = 8.dp),
+                    Modifier.fillMaxWidth().toggleable(alwaysAllow, role = Role.Switch) { alwaysAllow = it; actions.setAlwaysAllow(it) }.padding(top = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text("Always allow")
                         Text(
-                            "Run commands and write files without asking. Takes effect on the next action. Read the risks in docs/REMOTE.md first.",
+                            "Run commands and write files without asking. Applies immediately, no need to press Save. Read the risks in docs/REMOTE.md first.",
                             fontSize = 13.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }

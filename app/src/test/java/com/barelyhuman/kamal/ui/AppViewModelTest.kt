@@ -431,6 +431,38 @@ class AppViewModelTest {
         assertFalse(withMachine.state.value.workspacePickerOpen)
     }
 
+    @Test fun `with always allow saved from settings, a command on a machine runs without asking`() = runTest {
+        val env = startRunner("Build box")
+        val vm = newVm()
+        vm.saveSettings(AppSettings(baseUrl = "https://ollama.com", defaultModel = "test-model", alwaysAllow = true), "k")
+        vm.newThread()
+        vm.chooseWorkspace("remote:${env.id}")
+        val chat = vm.state.value.chat!!
+
+        scripts += listOf(run("echo hello > out.txt && cat out.txt"), Message.assistant("Wrote out.txt."))
+        vm.send("make out.txt")
+        awaitUntil("run to finish") { !vm.state.value.running }
+        assertNull(vm.state.value.pendingApproval)
+        assertEquals("hello", File(tmp.root, "runner-root/${chat.threadId}/out.txt").readText().trim())
+    }
+
+    @Test fun `turning always allow on applies at once, is saved, and releases an approval that is waiting`() = runTest {
+        val vm = newVm()
+        vm.newThread()
+        val id = vm.state.value.chat!!.threadId
+        scripts += listOf(write("hello.txt", "hi"), Message.assistant("Created hello.txt."))
+        vm.send("make hello.txt")
+        advanceUntilIdle()
+        assertNotNull(vm.state.value.pendingApproval)
+
+        vm.setAlwaysAllow(true) // no Save involved
+        advanceUntilIdle()
+        assertNull(vm.state.value.pendingApproval)
+        assertEquals("hi", File(threads.workspace(id), "hello.txt").readText())
+        assertTrue(vm.state.value.settings.alwaysAllow)
+        assertTrue(settings.load().alwaysAllow)
+    }
+
     @Test fun `a thread on a machine runs commands there after approval`() = runTest {
         val env = startRunner("Build box")
         val vm = newVm()
