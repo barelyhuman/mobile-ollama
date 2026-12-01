@@ -111,6 +111,8 @@ class ScreensTest {
             KamalTheme { ChatScreen(chatState(items, pending = PendingApproval("write_file", "hello.txt\nhi"), running = true), rec) }
         }
         rule.onNodeWithText("make hello.txt").assertIsDisplayed()
+        rule.onNodeWithText("▸ write_file", substring = true).assertIsDisplayed() // calls start folded
+        rule.onNodeWithText("▸ write_file", substring = true).performClick()
         rule.onNodeWithText("write_file").assertIsDisplayed()
         rule.onNodeWithText("ALLOW WRITE_FILE?").assertIsDisplayed()
         rule.onNodeWithText("Allow").performClick()

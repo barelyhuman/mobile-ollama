@@ -61,3 +61,25 @@ fun titleFrom(text: String): String {
     val line = text.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
     return if (line.length <= 40) line.ifEmpty { "New thread" } else line.take(39).trimEnd() + "…"
 }
+
+/** What the chat list draws: messages as they are, and each unbroken run of tool calls folded into one group. */
+sealed interface ChatRow {
+    val id: Long
+    data class Message(val item: ChatItem) : ChatRow { override val id get() = item.id }
+    data class ToolGroup(val calls: List<ChatItem.ToolCall>) : ChatRow {
+        override val id get() = calls.first().id
+        val running get() = calls.count { it.status == ToolStatus.Running }
+        val failed get() = calls.count { it.status == ToolStatus.Error }
+    }
+}
+
+fun groupItems(items: List<ChatItem>): List<ChatRow> {
+    val rows = mutableListOf<ChatRow>()
+    val run = mutableListOf<ChatItem.ToolCall>()
+    fun flush() { if (run.isNotEmpty()) { rows += ChatRow.ToolGroup(run.toList()); run.clear() } }
+    for (item in items) {
+        if (item is ChatItem.ToolCall) run += item else { flush(); rows += ChatRow.Message(item) }
+    }
+    flush()
+    return rows
+}
