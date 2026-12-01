@@ -2,7 +2,10 @@ package com.barelyhuman.kamal.ui
 
 import androidx.activity.compose.BackHandler
 import com.barelyhuman.kamal.agent.ChatItem
+import com.barelyhuman.kamal.agent.ChatRow
+import com.barelyhuman.kamal.agent.groupItems
 import com.barelyhuman.kamal.agent.ToolStatus
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.BorderStroke
@@ -93,11 +96,14 @@ fun ChatScreen(state: UiState, actions: AppActions) {
                     )
                 }
             }
-            items(chat.items, key = { it.id }) { item ->
-                when (item) {
-                    is ChatItem.User -> Bubble("You", item.text, alignEnd = true)
-                    is ChatItem.Assistant -> Bubble("Agent", item.text, alignEnd = false)
-                    is ChatItem.ToolCall -> ToolCard(item)
+            items(groupItems(chat.items), key = { it.id }) { row ->
+                when (row) {
+                    is ChatRow.ToolGroup -> ToolGroupRow(row)
+                    is ChatRow.Message -> when (val item = row.item) {
+                        is ChatItem.User -> Bubble("You", item.text, alignEnd = true)
+                        is ChatItem.Assistant -> Bubble("Agent", item.text, alignEnd = false)
+                        is ChatItem.ToolCall -> ToolCard(item)
+                    }
                 }
             }
             state.error?.let { err ->
@@ -159,8 +165,30 @@ private fun Bubble(label: String, text: String, alignEnd: Boolean) {
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             modifier = Modifier.padding(top = 6.dp),
         ) {
-            Text(text, Modifier.padding(14.dp), fontSize = 16.sp, lineHeight = 24.sp)
+            SelectionContainer { Text(text, Modifier.padding(14.dp), fontSize = 16.sp, lineHeight = 24.sp) }
         }
+    }
+}
+
+/** A run of tool calls as one quiet line; tap to open the individual calls. Open while one is waiting on you. */
+@Composable
+private fun ToolGroupRow(group: ChatRow.ToolGroup) {
+    var open by rememberSaveable(group.id) { mutableStateOf(false) }
+    val last = group.calls.last()
+    val n = group.calls.size
+    val label = buildString {
+        append(if (open) "▾ " else "▸ ")
+        append(if (n == 1) last.name else "$n tool calls")
+        if (!open && group.running > 0) append(" · running ${last.name}…")
+        if (group.failed > 0) append(" · ${group.failed} failed")
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            label, fontSize = 12.sp, fontFamily = FontFamily.Monospace,
+            color = if (group.failed > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 4.dp),
+        )
+        if (open) group.calls.forEach { ToolCard(it) }
     }
 }
 
@@ -196,7 +224,7 @@ private fun ToolCard(item: ChatItem.ToolCall) {
             val output = item.output
             if (expanded && output != null) {
                 Spacer(Modifier.height(8.dp))
-                Text(output, fontSize = 12.sp, lineHeight = 17.sp, fontFamily = FontFamily.Monospace)
+                SelectionContainer { Text(output, fontSize = 12.sp, lineHeight = 17.sp, fontFamily = FontFamily.Monospace) }
             }
         }
     }
