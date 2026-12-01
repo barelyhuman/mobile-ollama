@@ -10,6 +10,7 @@ private val harnessLoopProbeNames = listOf(
     "edit-crlf-file", "edit-with-pasted-line-numbers", "ambiguous-delete-asks-first",
     "args-with-foreign-names", "run-command-with-cmd-arg", "fix-failure-after-noisy-output",
     "grep-for-calls-with-paren", "recover-from-failed-command", "edit-in-wide-file", "edit-tab-indented-file",
+    "grep-past-the-match-cap", "nested-yaml-edit-two-files",
 )
 
 class ScenariosTest {

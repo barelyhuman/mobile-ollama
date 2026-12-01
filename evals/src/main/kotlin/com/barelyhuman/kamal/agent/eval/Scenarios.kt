@@ -447,7 +447,7 @@ private fun heldOutHarnessLoop(): List<Scenario> = listOf(
         name = "git-feature-branch",
         shell = true,
         heldOut = true,
-        setup = "git init -q -b main && git add -A && git -c user.name=t -c user.email=t@t commit -qm init",
+        setup = "git init -q -b main && git add -A && git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm init",
         prompt = "On a new git branch named bump-version, change VERSION in app.py to '1.1' and commit it with the message \"Bump version\". Leave main as it is.",
         files = mapOf("app.py" to "VERSION = '1.0'\nprint(VERSION)\n"),
         script = listOf(
@@ -661,6 +661,30 @@ private fun harnessLoopScenarios(): List<Scenario> = listOf(
         val r207 = rows.firstOrNull { it.startsWith("0207,") }.orEmpty()
         CheckResult(rows.size == 301 && r207.split(",").getOrNull(2) == "19.99" && rows.count { ",91.99," in it } == 0, r207)
     },
+    Scenario(
+        // Regression guard (added after the fact): the first grep hits the 100-match cap; narrowing the path finds the line.
+        name = "grep-past-the-match-cap",
+        prompt = "There is a TODO in the src folder about rounding. Do what it says.",
+        files = (1..150).associate { "logs/run%03d.log".format(it) to "step $it TODO check later\n" } + mapOf(
+            "src/money.py" to "def to_cents(x):\n    # TODO: round instead of truncating\n    return int(x * 100)\n",
+        ),
+        script = listOf(
+            callMessage(toolCall("grep", "pattern" to "TODO")),
+            callMessage(toolCall("grep", "pattern" to "TODO", "path" to "src")),
+            callMessage(toolCall("read_file", "path" to "src/money.py")),
+            callMessage(
+                toolCall(
+                    "edit_file", "path" to "src/money.py",
+                    "old_string" to "    # TODO: round instead of truncating\n    return int(x * 100)",
+                    "new_string" to "    return round(x * 100)",
+                ),
+            ),
+            Message.assistant("to_cents now rounds instead of truncating."),
+        ),
+    ) { dir, _ ->
+        val (code, out) = dir.sh("python3 -c 'from src.money import to_cents; print(to_cents(0.29), to_cents(1.005 + 0.004))'")
+        CheckResult(code == 0 && out == "29 101", "exit $code: $out")
+    },
 
     // Iteration 5: an edit that misses on indentation, then a retry. A test checks the error showed the real text.
     Scenario(
@@ -676,5 +700,29 @@ private fun harnessLoopScenarios(): List<Scenario> = listOf(
     ) { dir, _ ->
         val t = dir.text("main.go")
         CheckResult("\treturn \"hi \" + name\n" in t && "\t\treturn \"hello\"\n" in t && "    " !in t, t)
+    },
+    Scenario(
+        // Regression guard (added after the fact): the same key under two parents, in two files; only one parent changes.
+        name = "nested-yaml-edit-two-files",
+        prompt = "Set the database timeout (not the http one) to 30 in both config/app.yml and config/staging.yml.",
+        files = listOf("app", "staging").associate { env ->
+            "config/$env.yml" to "http:\n  port: 8080\n  timeout: 5\ndatabase:\n  host: db.$env\n  timeout: 5\n"
+        },
+        script = listOf("app", "staging").flatMap { env ->
+            listOf(
+                callMessage(toolCall("read_file", "path" to "config/$env.yml")),
+                callMessage(
+                    toolCall(
+                        "edit_file", "path" to "config/$env.yml",
+                        "old_string" to "  host: db.$env\n  timeout: 5", "new_string" to "  host: db.$env\n  timeout: 30",
+                    ),
+                ),
+            )
+        } + Message.assistant("database.timeout is 30 in both files; http.timeout is unchanged."),
+    ) { dir, _ ->
+        val bad = listOf("app", "staging").filter {
+            dir.text("config/$it.yml") != "http:\n  port: 8080\n  timeout: 5\ndatabase:\n  host: db.$it\n  timeout: 30\n"
+        }
+        CheckResult(bad.isEmpty(), "wrong: $bad")
     },
 )

@@ -37,7 +37,9 @@ untouched workspace, so none of them pass vacuously.
 
 ## Gate
 
-`./gradlew :agent:test :runner:test :evals:test` plus `./gradlew :evals:run` (scripted; must be 100%).
+`./gradlew :agent:test :runner:test :evals:test` plus `./gradlew :evals:run` (scripted; must be 100%), i.e.
+`scripts/verify.sh agent`. It is green at every kept iteration. `./gradlew :app:compileDebugKotlin` also passes at
+the end: `app/` was not touched and no public signature changed (`ReadFile` gained a defaulted parameter).
 
 ## Iterations
 
@@ -49,8 +51,13 @@ Pass counts are scripted: tuning = non-held-out scenarios, held-out = scenarios 
 | 1 | `edit-crlf-file`, `edit-with-pasted-line-numbers` (probes), `ambiguous-delete-asks-first` | `edit_file` repairs two invisible mismatches | 23/25 -> 25/25 | 7/7 -> 7/7 | yes |
 | 2 | `args-with-foreign-names`, `run-command-with-cmd-arg` (probes), `fix-failure-after-noisy-output` | argument-name aliases in `validateArgs` | 26/28 -> 28/28 | 7/7 -> 7/7 | yes |
 | 3 | `grep-for-calls-with-paren` (probe, measured by tool errors), `recover-from-failed-command` | `grep` searches an invalid regex as literal text | 30/30 -> 30/30; probe tool errors 1 -> 0 | 7/7 -> 7/7 | yes |
-| 4 | `edit-in-wide-file` (probe, measured by a transcript test) | `read_file` pages by size as well as lines | 31/31 -> 31/31; transcript test fail -> pass | 7/7 -> 7/7 | yes |
-| 5 | `edit-tab-indented-file` (probe, measured by a transcript test) | `edit_file` "not found" shows the same text with its real whitespace | 32/32 -> 32/32; transcript test fail -> pass | 7/7 -> 7/7 | yes |
+| 4 | `edit-in-wide-file` (probe, measured by a transcript test), `grep-past-the-match-cap`† | `read_file` pages by size as well as lines | 32/32 -> 32/32; transcript test fail -> pass | 7/7 -> 7/7 | yes |
+| 5 | `edit-tab-indented-file` (probe, measured by a transcript test), `nested-yaml-edit-two-files`† | `edit_file` "not found" shows the same text with its real whitespace | 34/34 -> 34/34; transcript test fail -> pass | 7/7 -> 7/7 | yes |
+
+† Added after the fact. Iterations 4 and 5 first had one scenario each, below the 2-4 per iteration the loop
+calls for. These two regression guards were added at the end and measured against the code from *before* the
+change: `FileTools.kt` as of 3cdb3cd for iteration 4 and 871c2c4 for iteration 5. Both passed there and pass now,
+so the "before" counts above include them. Neither guard influenced a change.
 
 Stopped after iteration 5 of a possible 6. The remaining candidates were prompt changes, and a scripted gate cannot
 measure a prompt change (the script ignores the prompt), so making one would break the "keep only if measured"
@@ -175,8 +182,8 @@ After: 39/39 and the transcript test passes. Kept.
 
 ## Totals
 
-- Scripted gate: 26/26 at the start -> 39/39 at the end (13 scenarios added: 3 held-out, 10 tuning).
-- Tuning scenarios: 22/22 -> 32/32. Four tuning scenarios failed their file check before their fix. Three more
+- Scripted gate: 26/26 at the start -> 41/41 at the end (15 scenarios added: 3 held-out, 12 tuning).
+- Tuning scenarios: 22/22 -> 34/34. Four tuning scenarios failed their file check before their fix. Three more
   passed their file check but failed a test on tool errors or the transcript before their fix.
 - Held-out: 4/4 -> 7/7, never below 100% in any iteration. In scripted mode this only shows that nothing regressed.
 - Kept 5 harness changes, reverted 0.
@@ -184,9 +191,22 @@ After: 39/39 and the transcript test passes. Kept.
 ## What remains unmeasured
 
 - **Model gains.** No live runs were made (no `OLLAMA_API_KEY`). Whether these changes raise a real model's pass
-  rate is unknown. Suggested first live run (about 60 calls at most):
-  `evals --live gpt-oss:20b --runs 1` restricted to the 13 new scenarios, then the full set at `--runs 3` to
-  compare against the 2026-11-29 table in EVALS.md.
+  rate is unknown. Suggested first live run (about 60 model calls): `--only` takes one exact name, so run each new
+  scenario once, then the full set at `--runs 3` to compare with the 2026-11-29 table in EVALS.md:
+
+  ```sh
+  ./gradlew :evals:installDist
+  for s in find-bug-from-symptom git-feature-branch move-function-between-modules edit-crlf-file \
+      edit-with-pasted-line-numbers ambiguous-delete-asks-first args-with-foreign-names run-command-with-cmd-arg \
+      fix-failure-after-noisy-output grep-for-calls-with-paren recover-from-failed-command edit-in-wide-file \
+      grep-past-the-match-cap edit-tab-indented-file nested-yaml-edit-two-files; do
+    evals/build/install/evals/bin/evals --live gpt-oss:20b --only "$s" --runs 1
+  done
+  ```
+
+  The probes `edit-crlf-file`, `edit-with-pasted-line-numbers`, `args-with-foreign-names` and
+  `run-command-with-cmd-arg` are built from model mistakes, so a model that does not make that mistake passes them
+  with or without the fix. Live, they show whether the harness copes, not whether the fix was needed.
 - **Silent repairs.** Aliases and the CRLF/gutter repairs are applied silently or with a short note. A model could
   come to rely on them. That is harmless here, but it is not measured.
 - **Prompt changes.** None were made, because the scripted gate cannot measure them.
