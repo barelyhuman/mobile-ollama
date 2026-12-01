@@ -675,11 +675,10 @@ class AppViewModel(
                 val loop = AgentLoop(
                     model = deps.modelFactory(settings, chat.model, s.apiKey.ifBlank { null }),
                     tools = ToolRegistry(workTools + memoryTools(memory)),
-                    permissions = PermissionPolicy(Approver { tool, args -> askUser(tool, args) }),
+                    permissions = PermissionPolicy(Approver { tool, args -> if (_state.value.settings.alwaysAllow) Decision.Allow else askUser(tool, args) }),
                     config = AgentConfig(
                         systemPrompt = DefaultPrompt.build("workspace", memory.read(), remote),
                         systemPromptProvider = { DefaultPrompt.build("workspace", memory.read(), remote) },
-                        maxSteps = settings.maxSteps,
                         contextCharBudget = settings.contextCharBudget(),
                     ),
                 )
@@ -779,7 +778,6 @@ class AppViewModel(
             is AgentEvent.Finished -> {
                 val msg = when (e.reason) {
                     FinishReason.COMPLETED -> null
-                    FinishReason.MAX_STEPS -> "Stopped: reached the step limit."
                     FinishReason.LOOP -> "Stopped: the model kept repeating the same call."
                     FinishReason.EMPTY_REPLY -> "The model returned an empty reply."
                     FinishReason.MODEL_ERROR -> e.error ?: "Request failed"

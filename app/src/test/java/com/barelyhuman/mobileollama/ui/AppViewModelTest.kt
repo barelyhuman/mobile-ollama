@@ -254,6 +254,19 @@ class AppViewModelTest {
         assertEquals(ToolStatus.Done, vm.state.value.chat!!.items.filterIsInstance<ChatItem.ToolCall>().single().status)
     }
 
+    @Test fun `always allow runs a write without asking`() = runTest {
+        val vm = newVm(initial = AppSettings(defaultModel = "test-model", alwaysAllow = true))
+        vm.newThread()
+        val id = vm.state.value.chat!!.threadId
+        scripts += listOf(write("hello.txt", "hi"), Message.assistant("Created hello.txt."))
+
+        vm.send("make hello.txt")
+        advanceUntilIdle()
+        assertNull(vm.state.value.pendingApproval)
+        assertFalse(vm.state.value.running)
+        assertEquals("hi", File(threads.workspace(id), "hello.txt").readText())
+    }
+
     @Test fun `leaving a chat mid-approval stops the run and keeps a valid transcript`() = runTest {
         val vm = newVm()
         vm.newThread()

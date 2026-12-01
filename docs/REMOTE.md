@@ -58,7 +58,7 @@ so the app saves the new ones.
 
 This is remote code execution on purpose, so:
 
-- **Every command needs your approval** in the app and shows the exact command. Files it writes there too.
+- **Every command needs your approval** in the app and shows the exact command. Files it writes there too. Settings → "Always allow" turns the prompts off (off by default); then nothing stands between the model, or anything injected into its context, and a shell on the machine, so use it only with a machine that holds nothing you care about.
 - **Access:** a 256-bit random token (constant-time compared; failed attempts are slowed) over TLS. The app
   trusts exactly one certificate, identified by its SHA-256 fingerprint, so a stranger's certificate or a
   man-in-the-middle is refused. The trust anchor is the SSH host key you confirm at setup.

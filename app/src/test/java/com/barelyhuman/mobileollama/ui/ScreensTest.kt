@@ -143,11 +143,11 @@ class ScreensTest {
         val rec = Recorder()
         rule.setContent { MobileOllamaTheme { SettingsScreen(UiState(apiKey = "old"), rec) } }
         rule.onNode(hasSetTextAction() and hasText("Server URL")).performTextReplacement("https://my.server")
-        rule.onNode(hasSetTextAction() and hasText("Max steps per request")).performTextReplacement("40")
+        rule.onNodeWithText("Always allow").performClick()
         rule.onNodeWithText("Save").performClick()
         val (settings, key) = rec.saved!!
         assertEquals("https://my.server", settings.baseUrl)
-        assertEquals(40, settings.maxSteps)
+        assertTrue(settings.alwaysAllow)
         assertEquals("old", key)
     }
 

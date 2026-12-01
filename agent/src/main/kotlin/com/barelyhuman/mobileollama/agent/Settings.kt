@@ -9,14 +9,14 @@ data class AppSettings(
     val defaultModel: String = "",
     val numCtx: Int = 16_384,
     val temperature: Double = 0.2,
-    val maxSteps: Int = 25,
+    /** Skip the approval sheet for writes and commands (like Claude Code's accept-everything mode). */
+    val alwaysAllow: Boolean = false,
 ) {
     fun coerced() = copy(
         baseUrl = baseUrl.trim().trimEnd('/'),
         defaultModel = defaultModel.trim(),
         numCtx = numCtx.coerceIn(2_048, 131_072),
         temperature = temperature.coerceIn(0.0, 2.0),
-        maxSteps = maxSteps.coerceIn(1, 100),
     )
 
     fun validationError(): String? = when {
