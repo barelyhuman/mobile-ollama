@@ -120,6 +120,17 @@ class RunnerBootstrapperTest {
         assertTrue(script, "chown -R kamal-runner:kamal-runner /var/lib/kamal-runner" in script)
     }
 
+    @Test fun `every setup script is valid bash`() {
+        val m = FakeMachine()
+        RunnerBootstrapper(dist).run(m, "203.0.113.7")
+        for (e in m.execs) {
+            val p = ProcessBuilder("bash", "-n").redirectErrorStream(true).start()
+            p.outputStream.use { it.write(e.script.toByteArray()) }
+            val out = p.inputStream.readBytes().decodeToString()
+            assertEquals("bash -n failed for:\n${e.script}\n$out", 0, p.waitFor())
+        }
+    }
+
     @Test fun `a user without root or sudo is told what to do`() {
         val m = FakeMachine(probe = "os=Ubuntu\nuid=1000\nuser=bob\napt=1\nsystemd=1\nsudo=0\n")
         try { RunnerBootstrapper(dist).run(m, "h"); fail() } catch (e: BootstrapException) {

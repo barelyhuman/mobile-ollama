@@ -216,7 +216,6 @@ class RunnerBootstrapper(
             systemctl daemon-reload >/dev/null 2>&1 || true
             if [ -d /var/lib/mobile-ollama-runner ] && [ ! -e /var/lib/kamal-runner ]; then mv /var/lib/mobile-ollama-runner /var/lib/kamal-runner; fi
             if id mobile-runner >/dev/null 2>&1; then pkill -u mobile-runner >/dev/null 2>&1 || true; userdel mobile-runner >/dev/null 2>&1 || true; fi
-            id kamal-runner >/dev/null 2>&1; then pkill -u kamal-runner >/dev/null 2>&1 || true; userdel kamal-runner >/dev/null 2>&1 || true; fi
             id kamal-runner >/dev/null 2>&1 || useradd --system --create-home --home-dir /var/lib/kamal-runner --shell /usr/sbin/nologin kamal-runner
             install -d -m 750 -o kamal-runner -g kamal-runner /var/lib/kamal-runner/workspaces
             chown -R kamal-runner:kamal-runner /var/lib/kamal-runner
