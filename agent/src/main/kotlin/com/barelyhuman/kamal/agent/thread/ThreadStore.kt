@@ -99,8 +99,13 @@ class FileThreadStore(
     }
 
     /** At startup nothing can really be running: a thread still marked Running lost its run when the process died. */
-    @Synchronized fun interruptRunning() {
-        for (meta in list().filter { it.runState == RunState.Running }) writeMeta(meta.copy(runState = RunState.Interrupted))
+    @Synchronized fun interruptRunning(only: (ThreadMeta) -> Boolean = { true }) {
+        for (meta in list().filter { it.runState == RunState.Running && only(it) }) writeMeta(meta.copy(runState = RunState.Interrupted))
+    }
+
+    /** Like [setRun] but for a run that is still going, noting why it is flagged without ending it. */
+    @Synchronized fun setLastError(id: String, error: String?) {
+        meta(id)?.let { writeMeta(it.copy(lastError = error)) }
     }
 
     @Synchronized fun delete(id: String) {

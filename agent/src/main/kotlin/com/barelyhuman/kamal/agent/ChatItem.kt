@@ -30,8 +30,11 @@ fun summarizeArgs(args: JsonElement): String {
 
 fun toolStatusFor(output: String) = if (output.startsWith("error")) ToolStatus.Error else ToolStatus.Done
 
-/** Rebuilds the chat from a saved transcript. Harness nudges are hidden; tool calls with no result show as interrupted. */
-fun rebuildItems(messages: List<Message>, nextId: () -> Long): List<ChatItem> {
+/**
+ * Rebuilds the chat from a saved transcript. Harness nudges are hidden; tool calls with no result show as interrupted,
+ * unless [unfinishedAreRunning]: a run that is still going has a call in progress, not an interrupted one.
+ */
+fun rebuildItems(messages: List<Message>, unfinishedAreRunning: Boolean = false, nextId: () -> Long): List<ChatItem> {
     val items = mutableListOf<ChatItem>()
     val waiting = ArrayDeque<Int>()
     for (m in messages) {
@@ -53,7 +56,7 @@ fun rebuildItems(messages: List<Message>, nextId: () -> Long): List<ChatItem> {
             }
         }
     }
-    for (at in waiting) items[at] = (items[at] as ChatItem.ToolCall).copy(status = ToolStatus.Error, output = "interrupted before it finished")
+    if (!unfinishedAreRunning) for (at in waiting) items[at] = (items[at] as ChatItem.ToolCall).copy(status = ToolStatus.Error, output = "interrupted before it finished")
     return items
 }
 

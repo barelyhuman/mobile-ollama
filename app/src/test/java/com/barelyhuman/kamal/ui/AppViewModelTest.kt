@@ -30,6 +30,7 @@ import com.barelyhuman.kamal.data.AppLog
 import com.barelyhuman.kamal.data.Backend
 import com.barelyhuman.kamal.data.InMemoryRemoteEnvironmentStore
 import com.barelyhuman.kamal.data.RemoteEnvironment
+import com.barelyhuman.kamal.runner.ModelFactory
 import com.barelyhuman.kamal.runner.RunnerServer
 import com.barelyhuman.kamal.data.InMemorySecretStore
 import com.barelyhuman.kamal.data.InMemorySettingsStore
@@ -52,6 +53,11 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.cancel
+import com.barelyhuman.kamal.agent.RemoteRuns
+import com.barelyhuman.kamal.agent.RunStatus
+import com.barelyhuman.kamal.agent.thread.RunState
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
@@ -79,6 +85,7 @@ class AppViewModelTest {
     private val orphans = com.barelyhuman.kamal.data.InMemoryOrphanDropletStore()
     private var connectHook: (SshTarget, SshAuth, HostKeyCheck) -> RemoteShell = { _, _, _ -> throw SshException("no machine") }
     private var toolboxHook: (RemoteEnvironment, String, String) -> RemoteToolbox = { env, token, ws -> RemoteToolbox(env.url, token, ws, env.certSha256.ifBlank { null }) }
+    private var runsHook: (RemoteEnvironment, String) -> RemoteRuns = { env, token -> RemoteRuns(env.url, token, env.certSha256.ifBlank { null }) }
     private var runner: RunnerServer? = null
     private var lastModel: ScriptedModel? = null
     private val digitalOcean = FakeDigitalOcean()
@@ -108,6 +115,7 @@ class AppViewModelTest {
             runnerDist = { "dist".toByteArray() },
             sshConnect = { t, a, c -> connectHook(t, a, c) },
             remoteToolbox = { env, token, ws -> toolboxHook(env, token, ws) },
+            remoteRuns = { env, token -> runsHook(env, token) },
             log = appLog,
             orphans = orphans,
             crashReport = { crashText },
@@ -560,7 +568,11 @@ class AppViewModelTest {
 
     /** A runner on localhost (plain http: certificate pinning is covered by the runner's own tests) and a machine entry for it. */
     private fun startRunner(name: String = "Test box"): RemoteEnvironment {
-        val server = RunnerServer(runnerToken, tmp.newFolder("runner-root"), host = "127.0.0.1", port = 0).start()
+        // The loop for a machine's threads runs on the runner, so the runner gets the scripted model.
+        val server = RunnerServer(
+            runnerToken, tmp.newFolder("runner-root"), host = "127.0.0.1", port = 0,
+            models = ModelFactory { ScriptedModel(scripts.removeFirst()).also { lastModel = it } },
+        ).start()
         runner = server
         val env = RemoteEnvironment("env-1", name, "http://127.0.0.1:${server.boundPort}", "")
         environments.save(env)
@@ -569,6 +581,136 @@ class AppViewModelTest {
     }
 
     private fun run(command: String) = callMessage(toolCall("run_command", "command" to command))
+
+    /** Waits (in real time) until the runner itself says a run is over, whatever the phone is doing. */
+    private suspend fun waitForRunner(env: RemoteEnvironment, thread: String) {
+        val direct = RemoteRuns(env.url, runnerToken)
+        val start = System.nanoTime()
+        while (direct.poll(thread, 0)?.finished != true) {
+            if ((System.nanoTime() - start) / 1_000_000 > 20_000) fail("the machine never finished the run")
+            withContext(Dispatchers.Default) { delay(50) }
+        }
+    }
+
+    @Test fun `a run on a machine survives the app being killed, and a new app picks it up where it is`() = runTest {
+        val env = startRunner()
+        val vm = newVm()
+        vm.newThread(); vm.chooseWorkspace("remote:${env.id}")
+        val id = vm.state.value.chat!!.threadId
+        scripts += listOf(write("kept.txt", "x"), Message.assistant("All done."))
+        vm.send("write it")
+        awaitUntil("approval") { vm.state.value.pendingApproval != null }
+
+        vm.viewModelScope.cancel() // the app is killed with the machine waiting for an answer
+        advanceUntilIdle()
+        val direct = RemoteRuns(env.url, runnerToken)
+        assertEquals("the run did not end with the app", RunStatus.WaitingApproval, direct.poll(id, 0)!!.status)
+        assertEquals("still marked as running on the phone", RunState.Running, threads.meta(id)!!.runState)
+
+        val restarted = newVm()
+        awaitUntil("the list to flag it") { restarted.state.value.threadStatus[id] == ThreadStatus.NeedsApproval }
+        restarted.openThread(id)
+        assertEquals("write_file", restarted.state.value.pendingApproval?.toolName)
+        restarted.respond(true)
+        awaitUntil("finish") { !restarted.state.value.running }
+        assertEquals("x", File(tmp.root, "runner-root/$id/kept.txt").readText())
+        assertEquals("every message exactly once", listOf("user", "assistant", "tool", "assistant"), threads.messages(id).map { it.role })
+        assertEquals("All done.", (restarted.state.value.chat!!.items.last() as ChatItem.Assistant).text)
+        assertNull(restarted.state.value.threadStatus[id])
+    }
+
+    @Test fun `a run that finishes while the app is gone shows as a new reply with the full transcript, saved once`() = runTest {
+        val env = startRunner()
+        val vm = newVm(initial = AppSettings(defaultModel = "test-model", alwaysAllow = true))
+        vm.newThread(); vm.chooseWorkspace("remote:${env.id}")
+        val id = vm.state.value.chat!!.threadId
+        scripts += listOf(run("sleep 1 && echo hi > out.txt"), Message.assistant("Done."))
+        vm.send("go")
+        awaitUntil("the command to start") { vm.state.value.chat!!.items.any { it is ChatItem.ToolCall } }
+        vm.viewModelScope.cancel() // killed while the command is still running
+        advanceUntilIdle()
+
+        waitForRunner(env, id) // the machine finishes on its own
+        val restarted = newVm()
+        awaitUntil("new reply") { restarted.state.value.threadStatus[id] == ThreadStatus.NewReply }
+        assertEquals(listOf("user", "assistant", "tool", "assistant"), threads.messages(id).map { it.role })
+        assertEquals("hi\n", File(tmp.root, "runner-root/$id/out.txt").readText())
+        restarted.openThread(id)
+        assertNull(restarted.state.value.threadStatus[id])
+        assertEquals("Done.", (restarted.state.value.chat!!.items.last() as ChatItem.Assistant).text)
+        assertFalse(restarted.state.value.running)
+    }
+
+    @Test fun `stop reaches the machine and ends the run there`() = runTest {
+        val env = startRunner()
+        val vm = newVm()
+        vm.newThread(); vm.chooseWorkspace("remote:${env.id}")
+        val id = vm.state.value.chat!!.threadId
+        scripts += listOf(write("never.txt", "x"), Message.assistant("never"))
+        vm.send("write")
+        awaitUntil("approval") { vm.state.value.pendingApproval != null }
+        vm.stop()
+        awaitUntil("stopped") { !vm.state.value.running }
+        assertEquals(RunStatus.Stopped, RemoteRuns(env.url, runnerToken).poll(id, 0)!!.status)
+        assertFalse(File(tmp.root, "runner-root/$id/never.txt").exists())
+        vm.closeChat()
+        assertEquals(ThreadStatus.Stopped, vm.state.value.threadStatus[id])
+        val saved = threads.messages(id)
+        assertEquals(saved.filter { it.role == "assistant" }.sumOf { it.toolCalls?.size ?: 0 }, saved.count { it.role == "tool" })
+    }
+
+    @Test fun `an older runner falls back to running the loop on the phone, with a note`() = runTest {
+        val env = startRunner()
+        runsHook = { e, token -> object : RemoteRuns(e.url, token) { override suspend fun version() = 1 } }
+        val vm = newVm(initial = AppSettings(defaultModel = "test-model", alwaysAllow = true))
+        vm.newThread(); vm.chooseWorkspace("remote:${env.id}")
+        val id = vm.state.value.chat!!.threadId
+        scripts += listOf(run("echo hi > f.txt"), Message.assistant("Done."))
+        vm.send("go")
+        awaitUntil("finish") { !vm.state.value.running }
+        assertEquals("hi\n", File(tmp.root, "runner-root/$id/f.txt").readText())
+        assertTrue(vm.state.value.error!!, vm.state.value.error!!.contains("older runner"))
+        assertNull("the machine never hosted a run", RemoteRuns(env.url, runnerToken).poll(id, 0))
+    }
+
+    @Test fun `a machine that stops answering for a long time leaves the thread interrupted, not failed`() = runTest {
+        val env = startRunner()
+        val vm = newVm()
+        vm.newThread(); vm.chooseWorkspace("remote:${env.id}")
+        val id = vm.state.value.chat!!.threadId
+        scripts += listOf(write("a.txt", "x"), Message.assistant("done"))
+        vm.send("write")
+        awaitUntil("approval") { vm.state.value.pendingApproval != null }
+        runner!!.stop() // the machine goes away
+        vm.closeChat()
+        awaitUntil("interrupted") { vm.state.value.threadStatus[id] == ThreadStatus.Interrupted }
+        assertTrue(threads.meta(id)!!.lastError!!, threads.meta(id)!!.lastError!!.contains("Could not reach the machine"))
+    }
+
+    @Test fun `a thread left running whose machine has no such run any more is interrupted at startup`() = runTest {
+        val env = startRunner()
+        val vm = newVm()
+        vm.newThread(); vm.chooseWorkspace("remote:${env.id}")
+        val id = vm.state.value.chat!!.threadId
+        vm.closeChat()
+        threads.setRun(id, RunState.Running) // as if the app was killed mid-run and the machine restarted since
+        val restarted = newVm()
+        awaitUntil("interrupted") { restarted.state.value.threadStatus[id] == ThreadStatus.Interrupted }
+        assertTrue(threads.meta(id)!!.lastError!!.contains("no longer has this run"))
+    }
+
+    @Test fun `always allow reaches a run that is waiting on a machine`() = runTest {
+        val env = startRunner()
+        val vm = newVm()
+        vm.newThread(); vm.chooseWorkspace("remote:${env.id}")
+        val id = vm.state.value.chat!!.threadId
+        scripts += listOf(write("a.txt", "x"), Message.assistant("done"))
+        vm.send("write")
+        awaitUntil("approval") { vm.state.value.pendingApproval != null }
+        vm.setAlwaysAllow(true)
+        awaitUntil("finish") { !vm.state.value.running }
+        assertEquals("x", File(tmp.root, "runner-root/$id/a.txt").readText())
+    }
 
     @Test fun `with no machines a new thread goes straight on, with machines it asks where`() = runTest {
         val vm = newVm()
@@ -691,7 +833,7 @@ class AppViewModelTest {
         scripts += listOf(Message.assistant("should not be used"))
         vm.send("do something")
         awaitUntil("error") { vm.state.value.error != null && !vm.state.value.running }
-        assertTrue(vm.state.value.error, vm.state.value.error!!.startsWith("Far box:") && vm.state.value.error!!.contains("unreachable"))
+        assertTrue(vm.state.value.error, vm.state.value.error!!.startsWith("Far box:") && vm.state.value.error!!.contains("could not reach"))
         assertEquals("the scripted reply was never consumed", 1, scripts.size)
     }
 

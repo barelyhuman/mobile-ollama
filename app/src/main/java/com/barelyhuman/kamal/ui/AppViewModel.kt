@@ -17,7 +17,14 @@ import com.barelyhuman.kamal.agent.Decision
 import com.barelyhuman.kamal.agent.DefaultPrompt
 import com.barelyhuman.kamal.agent.FinishReason
 import com.barelyhuman.kamal.agent.Message
+import com.barelyhuman.kamal.agent.RemoteRuns
 import com.barelyhuman.kamal.agent.RemoteToolbox
+import com.barelyhuman.kamal.agent.RunStatus
+import com.barelyhuman.kamal.agent.RunSnapshot
+import com.barelyhuman.kamal.agent.RunnerRefused
+import com.barelyhuman.kamal.agent.RunnerUnreachable
+import com.barelyhuman.kamal.agent.StartRun
+import com.barelyhuman.kamal.agent.describeToolCall
 import com.barelyhuman.kamal.agent.ToolException
 import com.barelyhuman.kamal.agent.ModelClient
 import com.barelyhuman.kamal.agent.ModelInfo
@@ -75,6 +82,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.io.File
@@ -94,6 +102,8 @@ class AppDeps(
     val sshConnect: (SshTarget, SshAuth, HostKeyCheck) -> RemoteShell,
     /** A client for one thread's folder on a remote machine. */
     val remoteToolbox: (env: RemoteEnvironment, token: String, workspaceId: String) -> RemoteToolbox,
+    /** Runs that live on a machine and go on without the app. */
+    val remoteRuns: (env: RemoteEnvironment, token: String) -> RemoteRuns = { env, token -> RemoteRuns(env.url, token, env.certSha256.ifBlank { null }) },
     /** The DigitalOcean API for an account token. */
     val digitalOcean: (token: String) -> DigitalOceanApi,
     /** Creates a machine and turns it into a workspace. */
@@ -141,11 +151,20 @@ const val MAX_TITLE = 80
 
 private const val DEFAULT_TITLE = "New thread"
 
+/** Items rebuilt from a machine's transcript get ids from here up, far from the counter used for live items. */
+private const val REMOTE_ID_BASE = 1_000_000_000L
+private const val RETRY_MS = 3_000L
+/** How long to keep asking an unreachable machine before saying we lost contact. */
+private const val LOST_AFTER_MS = 120_000L
+
 class AppViewModel(
     private val deps: AppDeps,
     private val runDispatcher: CoroutineDispatcher = Dispatchers.Default,
     /** SSH setup blocks on the network and on the person confirming a host key, so it gets real threads. */
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /** How often to ask a machine about a run in the open thread, and in the others. */
+    private val pollMs: Long = 1_000,
+    private val backgroundPollMs: Long = 3_000,
 ) : ViewModel(), AppActions {
     private val ids = AtomicLong()
     private val _state = MutableStateFlow(initialState())
@@ -160,8 +179,20 @@ class AppViewModel(
         @Volatile var streaming = false
         /** The thread's live chat items; the open chat mirrors them, and reopening the thread starts from them. */
         @Volatile var items: List<ChatItem> = emptyList()
+        @Volatile var lastPartial = ""
         /** Why the run ended badly, if it did. */
         @Volatile var failure: String? = null
+        /** Set for a run whose loop is on a machine: the phone only follows it, and closing the app must not end it. */
+        @Volatile var client: RemoteRuns? = null
+        @Volatile var remoteStopped = false
+        /** The person pressed Stop (or deleted the thread): the one case where the machine is told to end the run. */
+        @Volatile var userStopped = false
+        /** We lost the run rather than saw it end: contact failed for good, or the machine has no such run. */
+        @Volatile var interruption: String? = null
+        /** How many messages of this thread's transcript are saved on the phone. The machine sends the rest. */
+        @Volatile var localCount = 0
+        @Volatile var lastNotes: String? = null
+        val remote: Boolean get() = client != null
     }
     private val runs = java.util.concurrent.ConcurrentHashMap<String, ThreadRun>()
     private var setupJob: Job? = null
@@ -175,11 +206,15 @@ class AppViewModel(
     @Volatile private var history = listOf<Message>()
     @Volatile private var activeThread: String? = null
 
+    init { deps.threads.list().filter { it.runState == RunState.Running }.forEach(::reattach) }
+
     private fun log(tag: String, message: String) { deps.log?.add(tag, message) }
     private fun logError(tag: String, message: String, e: Throwable) { deps.log?.error(tag, message, e) }
 
     private fun initialState(): UiState {
-        deps.threads.interruptRunning() // a run cannot have survived the process ending
+        // A run on this phone cannot have survived the process ending. One on a machine may well have: those are
+        // followed again in [init] below.
+        deps.threads.interruptRunning { it.workspace == DEVICE_WORKSPACE }
         val settings = deps.settings.load().coerced()
         return UiState(
             settings = settings,
@@ -256,6 +291,8 @@ class AppViewModel(
             workspaceLabel = workspaceLabel(meta.workspace),
         )
         _state.update { it.copy(screen = Screen.Chat, chat = chat, error = note) }
+        // A machine may well still be running what we lost sight of (the app was closed, or the network dropped).
+        if (meta.workspace != DEVICE_WORKSPACE && run == null && meta.runState == RunState.Interrupted) reattach(meta, quietIfGone = true)
         publish()
     }
 
@@ -298,7 +335,11 @@ class AppViewModel(
     }
 
     override fun deleteThread(id: String) {
-        runs[id]?.job?.cancel()
+        runs[id]?.let { run ->
+            run.userStopped = true // deleting is a decision to end it, unlike closing the app
+            run.client?.let { c -> viewModelScope.launch(ioDispatcher) { runCatching { c.stop(id) } } }
+            run.job?.cancel()
+        }
         if (activeThread == id) closeChat()
         deps.threads.delete(id)
         publish()
@@ -348,6 +389,14 @@ class AppViewModel(
         deps.settings.save(updated)
         _state.update { it.copy(settings = updated) }
         if (on) runs.values.forEach { it.approval?.complete(Decision.Allow) } // approvals already waiting, in any thread
+        // Runs on a machine have their own copy of the setting, and may be waiting for an approval of their own.
+        for ((id, run) in runs) run.client?.let { c ->
+            viewModelScope.launch(ioDispatcher) {
+                try { c.setAlwaysAllow(id, on) } catch (e: java.io.IOException) {
+                    _state.update { it.copy(error = "Could not tell the machine about Always allow. It applies to new runs.") }
+                }
+            }
+        }
     }
 
     override fun testConnection(settings: AppSettings, apiKey: String) {
@@ -721,43 +770,200 @@ class AppViewModel(
 
         val memory = deps.threads.memory(id)
         val remote = chat.workspace != DEVICE_WORKSPACE
+        launchRun(id, run) {
+            val client = try {
+                remoteRunsFor(chat)
+            } catch (e: ToolException) {
+                val msg = e.message?.removePrefix("error: ")?.replaceFirstChar { c -> c.uppercase() }
+                run.failure = msg
+                if (activeThread == id) _state.update { it.copy(error = msg) }
+                return@launchRun
+            }
+            if (client != null) {
+                // The loop lives on the machine: it goes on if this app is closed. Here we only start it and follow.
+                val request = StartRun(
+                    baseUrl = settings.baseUrl, model = chat.model, apiKey = s.apiKey.ifBlank { null },
+                    numCtx = settings.numCtx, temperature = settings.temperature, contextCharBudget = settings.contextCharBudget(),
+                    alwaysAllow = settings.alwaysAllow, notes = memory.read(), history = history,
+                )
+                followRemote(id, run, client, request)
+                return@launchRun
+            }
+            val workTools = try {
+                workTools(chat, id)
+            } catch (e: ToolException) {
+                val msg = e.message?.removePrefix("error: ")?.replaceFirstChar { c -> c.uppercase() }
+                run.failure = msg
+                if (activeThread == id) _state.update { it.copy(error = msg) }
+                return@launchRun
+            }
+            val loop = AgentLoop(
+                model = deps.modelFactory(settings, chat.model, s.apiKey.ifBlank { null }),
+                tools = ToolRegistry(workTools + memoryTools(memory)),
+                permissions = PermissionPolicy(Approver { tool, args -> if (_state.value.settings.alwaysAllow) Decision.Allow else askUser(id, tool, args) }),
+                config = AgentConfig(
+                    systemPrompt = DefaultPrompt.build("workspace", memory.read(), remote),
+                    systemPromptProvider = { DefaultPrompt.build("workspace", memory.read(), remote) },
+                    contextCharBudget = settings.contextCharBudget(),
+                ),
+            )
+            loop.run(history) { onEvent(id, it) }
+        }
+    }
+
+    /**
+     * Runs [body] as the thread's run and settles its state afterwards. Cancelling it is NOT stopping a run that lives
+     * on a machine: when the app closes the machine's run must carry on, so only an explicit Stop or delete ends it.
+     */
+    private fun launchRun(id: String, run: ThreadRun, body: suspend () -> Unit) {
         run.job = viewModelScope.launch(runDispatcher) {
             var cancelled = false
             try {
-                val workTools = try {
-                    workTools(chat, id)
-                } catch (e: ToolException) {
-                    val msg = e.message?.removePrefix("error: ")?.replaceFirstChar { c -> c.uppercase() }
-                    run.failure = msg
-                    if (activeThread == id) _state.update { it.copy(error = msg) }
-                    return@launch
-                }
-                val loop = AgentLoop(
-                    model = deps.modelFactory(settings, chat.model, s.apiKey.ifBlank { null }),
-                    tools = ToolRegistry(workTools + memoryTools(memory)),
-                    permissions = PermissionPolicy(Approver { tool, args -> if (_state.value.settings.alwaysAllow) Decision.Allow else askUser(id, tool, args) }),
-                    config = AgentConfig(
-                        systemPrompt = DefaultPrompt.build("workspace", memory.read(), remote),
-                        systemPromptProvider = { DefaultPrompt.build("workspace", memory.read(), remote) },
-                        contextCharBudget = settings.contextCharBudget(),
-                    ),
-                )
-                loop.run(history) { onEvent(id, it) }
+                body()
             } catch (e: CancellationException) {
                 cancelled = true
                 throw e
+            } catch (e: RunnerRefused) {
+                run.failure = "The machine said no: ${e.message}"
             } finally {
                 runs.remove(id)
-                val seen = activeThread == id // looking at it now, so a finished reply is not "new"
-                val result = when {
-                    cancelled -> RunState.Stopped
-                    run.failure != null -> RunState.Failed
-                    else -> RunState.Idle
+                if (cancelled && run.remote && !run.userStopped) {
+                    // The app is going away, not the run. Leave the thread marked Running; the next start follows it again.
+                    publish()
+                } else {
+                    val seen = activeThread == id // looking at it now, so a finished reply is not "new"
+                    val result = when {
+                        run.interruption != null -> RunState.Interrupted
+                        cancelled || run.remoteStopped -> RunState.Stopped
+                        run.failure != null -> RunState.Failed
+                        else -> RunState.Idle
+                    }
+                    // How it ended is kept even if they watched it end, so the list still says so after they leave.
+                    deps.threads.setRun(
+                        id, result,
+                        error = when (result) { RunState.Failed -> run.failure; RunState.Interrupted -> run.interruption; else -> null },
+                        unread = !seen && result == RunState.Idle,
+                    )
+                    publish()
                 }
-                // How it ended is kept even if they watched it end, so the list still says so after they leave.
-                deps.threads.setRun(id, result, error = if (result == RunState.Failed) run.failure else null, unread = !seen && result == RunState.Idle)
-                publish()
             }
+        }
+    }
+
+    // --- runs that live on a machine ---
+
+    /** A client for this thread's machine if it can host runs; null for the phone's own workspace or an older runner. */
+    private suspend fun remoteRunsFor(chat: ChatState): RemoteRuns? {
+        if (chat.workspace == DEVICE_WORKSPACE) return null
+        val env = deps.environments.list().firstOrNull { "$REMOTE_PREFIX${it.id}" == chat.workspace }
+            ?: throw ToolException("error: this thread's machine was removed. Start a new thread to use another one.")
+        val token = deps.secrets.get(env.tokenSecretName)
+            ?: throw ToolException("error: the access token for ${env.name} is missing. Set the machine up again.")
+        val client = deps.remoteRuns(env, token)
+        val version = try {
+            client.version()
+        } catch (e: RunnerUnreachable) {
+            throw ToolException("error: ${env.name}: ${e.message}")
+        }
+        if (version < 2) {
+            _state.update { it.copy(error = "${env.name} has an older runner, so this run stops if you close the app. Set the machine up again in Settings to update it.") }
+            return null
+        }
+        return client
+    }
+
+    private fun failureMessage(reason: FinishReason, error: String?): String? = when (reason) {
+        FinishReason.COMPLETED -> null
+        FinishReason.LOOP -> "Stopped: the model kept repeating the same call."
+        FinishReason.EMPTY_REPLY -> "The model returned an empty reply."
+        FinishReason.MODEL_ERROR -> error ?: "Request failed"
+    }
+
+    /** Starts the run on the machine (or joins one already going there) and mirrors it here until it ends. */
+    private suspend fun followRemote(id: String, run: ThreadRun, client: RemoteRuns, start: StartRun?) {
+        run.client = client
+        run.localCount = deps.threads.messages(id).size
+        if (start != null) client.start(id, start) // already running there? then we simply follow it
+        var unreachableMs = 0L
+        while (true) {
+            val snap = try {
+                client.poll(id, run.localCount)
+            } catch (e: RunnerUnreachable) {
+                // The machine, or the network, is out for a moment. The run does not care; keep asking for a while.
+                unreachableMs += RETRY_MS
+                if (unreachableMs >= LOST_AFTER_MS) {
+                    run.interruption = "Could not reach the machine. The run may still be going there: open this thread to check again."
+                    return
+                }
+                delay(RETRY_MS)
+                continue
+            }
+            unreachableMs = 0
+            if (snap == null) {
+                run.interruption = "The machine no longer has this run (it may have restarted). Send a message to continue."
+                return
+            }
+            applySnapshot(id, run, snap)
+            if (snap.finished) return
+            delay(if (activeThread == id) pollMs else backgroundPollMs)
+        }
+    }
+
+    /** Brings this phone's copy of the thread up to what the machine reports. Safe to repeat: a message is saved only once. */
+    private fun applySnapshot(id: String, run: ThreadRun, snap: RunSnapshot) {
+        var changed = false
+        for ((i, m) in snap.messages.withIndex()) {
+            if (snap.from + i == run.localCount) { // anything lower is already saved; a gap cannot happen because we ask from our own count
+                persist(id, m)
+                run.localCount++
+                changed = true
+            }
+        }
+        val pending = snap.pending?.let { PendingApproval(it.toolName, it.preview) }
+        val pendingChanged = pending != run.pending
+        run.pending = pending
+        val notes = snap.notes
+        if (notes != null && notes != run.lastNotes) {
+            run.lastNotes = notes
+            if (deps.threads.memory(id).read() != notes) {
+                deps.threads.memory(id).write(notes)
+                if (activeThread == id) updateChat { it.copy(notes = notes) }
+            }
+        }
+        val partial = snap.partial
+        if (changed || partial != run.lastPartial || run.items.isEmpty() || snap.finished) {
+            run.lastPartial = partial
+            var n = REMOTE_ID_BASE // the same item gets the same id every time, so the list does not flicker
+            val rebuilt = rebuildItems(deps.threads.messages(id), unfinishedAreRunning = !snap.finished) { n++ }
+            run.items = if (partial.isBlank()) rebuilt else rebuilt + ChatItem.Assistant(n, partial)
+            if (activeThread == id) updateChat { it.copy(items = run.items) }
+        }
+        when (snap.status) {
+            RunStatus.Stopped -> run.remoteStopped = true
+            RunStatus.Failed -> {
+                val msg = failureMessage(snap.finish ?: FinishReason.MODEL_ERROR, snap.error)
+                run.failure = msg
+                if (activeThread == id) _state.update { it.copy(error = msg) }
+            }
+            else -> Unit
+        }
+        if (pendingChanged) publish()
+    }
+
+    /** Picks a run back up after the app was closed: the machine may have finished it, or still be waiting for an approval. */
+    private fun reattach(meta: ThreadMeta, quietIfGone: Boolean = false) {
+        if (meta.workspace == DEVICE_WORKSPACE || runs.containsKey(meta.id)) return
+        val run = ThreadRun().also { it.items = rebuildItems(deps.threads.messages(meta.id), unfinishedAreRunning = true) { ids.incrementAndGet() } }
+        runs[meta.id] = run
+        launchRun(meta.id, run) {
+            val env = deps.environments.list().firstOrNull { "$REMOTE_PREFIX${it.id}" == meta.workspace }
+            val token = env?.let { deps.secrets.get(it.tokenSecretName) }
+            if (env == null || token == null) {
+                run.interruption = "This thread's machine is not set up any more, so its run cannot be followed."
+                return@launchRun
+            }
+            followRemote(meta.id, run, deps.remoteRuns(env, token), start = null)
+            if (quietIfGone && run.interruption?.startsWith("The machine no longer") == true) run.interruption = null
         }
     }
 
@@ -781,11 +987,43 @@ class AppViewModel(
 
     /** Stops the open thread's run. Runs in other threads are not touched. */
     override fun stop() {
-        activeThread?.let { runs[it]?.job?.cancel() }
+        val id = activeThread ?: return
+        val run = runs[id] ?: return
+        val client = run.client
+        if (client == null) {
+            run.job?.cancel()
+        } else {
+            // Tell the machine. Keep following until it reports the run stopped, so the transcript ends up complete.
+            // If it cannot be reached the run is NOT marked stopped: it is still going, and the person is told.
+            run.userStopped = true
+            viewModelScope.launch(ioDispatcher) {
+                try {
+                    client.stop(id)
+                } catch (e: java.io.IOException) {
+                    run.userStopped = false
+                    _state.update { it.copy(error = "Could not reach the machine to stop the run, so it is still going. Try again.") }
+                }
+            }
+        }
     }
 
     override fun respond(allow: Boolean) {
-        activeThread?.let { runs[it] }?.approval?.complete(if (allow) Decision.Allow else Decision.Deny())
+        val id = activeThread ?: return
+        val run = runs[id] ?: return
+        val client = run.client
+        if (client == null) {
+            run.approval?.complete(if (allow) Decision.Allow else Decision.Deny())
+        } else if (run.pending != null) {
+            viewModelScope.launch(ioDispatcher) {
+                try {
+                    client.approve(id, allow)
+                    run.pending = null
+                    publish()
+                } catch (e: java.io.IOException) {
+                    _state.update { it.copy(error = "Could not reach the machine to send your answer. It is still waiting; try again.") }
+                }
+            }
+        }
     }
 
     private suspend fun askUser(threadId: String, tool: Tool, args: Args): Decision {
@@ -853,12 +1091,7 @@ class AppViewModel(
             }
             is AgentEvent.Usage -> Unit
             is AgentEvent.Finished -> {
-                val msg = when (e.reason) {
-                    FinishReason.COMPLETED -> null
-                    FinishReason.LOOP -> "Stopped: the model kept repeating the same call."
-                    FinishReason.EMPTY_REPLY -> "The model returned an empty reply."
-                    FinishReason.MODEL_ERROR -> e.error ?: "Request failed"
-                }
+                val msg = failureMessage(e.reason, e.error)
                 run.failure = msg
                 if (msg != null && threadId == activeThread) _state.update { it.copy(error = msg) }
             }
@@ -879,13 +1112,7 @@ class AppViewModel(
         run.streaming = false
     }
 
-    private fun describe(tool: String, args: Map<String, Any>): String = when (tool) {
-        "edit_file" -> "${args["path"]}\n" + (args["old_string"] as String).lines().joinToString("\n") { "- $it" } +
-            "\n" + (args["new_string"] as String).lines().joinToString("\n") { "+ $it" }
-        "write_file" -> "${args["path"]}\n" + (args["content"] as String)
-        "run_command" -> "$ ${args["command"]}" + (args["timeout_seconds"]?.let { "\n(stops after $it s)" } ?: "")
-        else -> args.entries.joinToString("\n") { "${it.key}: ${it.value}" }
-    }.take(600)
+    private fun describe(tool: String, args: Map<String, Any>): String = describeToolCall(tool, args)
 
     companion object {
         fun factory(context: Context): ViewModelProvider.Factory = viewModelFactory {

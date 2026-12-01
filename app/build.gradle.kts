@@ -5,7 +5,7 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
-fun betaSecret(name: String): String? =
+fun signingSecret(name: String): String? =
     (System.getenv(name) ?: providers.gradleProperty(name).orNull)?.takeIf { it.isNotBlank() }
 
 android {
@@ -16,8 +16,9 @@ android {
         applicationId = "com.barelyhuman.kamal"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        // CI passes these when building a tagged release (see scripts/release.sh); local builds keep the defaults.
+        versionCode = providers.gradleProperty("KAMAL_VERSION_CODE").orNull?.toInt() ?: 1
+        versionName = providers.gradleProperty("KAMAL_VERSION_NAME").orNull ?: "0.1.0"
     }
 
     // One fixed debug key, so every build (local or CI) has the same signature and installs over the last one.
@@ -29,16 +30,16 @@ android {
             keyAlias = "androiddebugkey"
             keyPassword = "android"
         }
-        // Pre-release (beta) key. Its secrets come from the environment or ~/.gradle/gradle.properties, never from the
-        // repo: KAMAL_BETA_STORE_FILE, KAMAL_BETA_STORE_PASSWORD, KAMAL_BETA_KEY_ALIAS, KAMAL_BETA_KEY_PASSWORD.
-        // Create the keystore with scripts/make-beta-keystore.sh.
-        create("beta") {
-            val storePath = betaSecret("KAMAL_BETA_STORE_FILE")
+        // The release key. Its secrets come from the environment or ~/.gradle/gradle.properties, never from the repo:
+        // KAMAL_STORE_FILE, KAMAL_STORE_PASSWORD, KAMAL_KEY_ALIAS, KAMAL_KEY_PASSWORD.
+        // Create the keystore with scripts/make-keystore.sh.
+        create("release") {
+            val storePath = signingSecret("KAMAL_STORE_FILE")
             if (storePath != null) {
                 storeFile = file(storePath)
-                storePassword = betaSecret("KAMAL_BETA_STORE_PASSWORD")
-                keyAlias = betaSecret("KAMAL_BETA_KEY_ALIAS") ?: "kamal-beta"
-                keyPassword = betaSecret("KAMAL_BETA_KEY_PASSWORD") ?: storePassword
+                storePassword = signingSecret("KAMAL_STORE_PASSWORD")
+                keyAlias = signingSecret("KAMAL_KEY_ALIAS") ?: "kamal"
+                keyPassword = signingSecret("KAMAL_KEY_PASSWORD") ?: storePassword
             }
         }
     }
@@ -46,13 +47,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-        }
-        // A release-like build for beta testers, signed with the beta key so updates install over each other.
-        create("beta") {
-            initWith(getByName("release"))
-            versionNameSuffix = "-beta"
-            matchingFallbacks += "release"
-            signingConfig = signingConfigs.getByName("beta")
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 
@@ -94,7 +89,7 @@ val copyRunnerDist by tasks.registering(Copy::class) {
     into(layout.buildDirectory.dir("generated/runnerAssets"))
 }
 android.sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/runnerAssets"))
-// Release-like variants (beta) also run lint-vital, which reads the same asset folder.
+// Release builds also run lint-vital, which reads the same asset folder.
 tasks.configureEach {
     if ((name.startsWith("merge") && name.endsWith("Assets")) || name.contains("lintvital", ignoreCase = true)) dependsOn(copyRunnerDist)
 }
@@ -124,12 +119,12 @@ dependencies {
 }
 
 // Fail early with a clear message instead of an opaque signing error, and never fall back to the debug key:
-// a beta signed with the wrong key could not be updated by the real one.
+// a release signed with the wrong key could not be updated by the real one.
 tasks.configureEach {
-    if (name.endsWith("BetaBuild") || name == "assembleBeta" || name == "packageBeta" || name == "validateSigningBeta") {
+    if (name == "assembleRelease" || name == "bundleRelease" || name == "packageRelease" || name == "validateSigningRelease") {
         doFirst {
-            check(betaSecret("KAMAL_BETA_STORE_FILE") != null && betaSecret("KAMAL_BETA_STORE_PASSWORD") != null) {
-                "Beta signing is not configured. Run scripts/make-beta-keystore.sh, then see docs/BETA.md."
+            check(signingSecret("KAMAL_STORE_FILE") != null && signingSecret("KAMAL_STORE_PASSWORD") != null) {
+                "Release signing is not configured. Run scripts/make-keystore.sh, then see docs/RELEASE.md."
             }
         }
     }

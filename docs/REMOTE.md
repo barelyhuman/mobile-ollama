@@ -29,6 +29,28 @@ own (a VPS, a cloud VM, a box at home) where it can also run commands: tests, bu
 The default is Ubuntu 24.04 with at least 2 GB of memory (builds and tests need it); the smallest suitable size
 is about $12/month, billed by DigitalOcean hourly.
 
+## Runs that go on without the app
+
+For a thread on a machine, the agent's loop runs **on the machine**. The app starts a run, then only follows it
+(about once a second while the thread is open, every few seconds from the list) and answers approvals. So closing or
+killing the app does not end the run, and the next time you open it the app catches up: the thread list shows *New
+reply* or *Needs your approval*, and the transcript is saved once, however many times it asks.
+
+- **Stop ends it; closing the app does not.** Stop, and deleting the thread, tell the machine to end the run and kill
+  its running command. If the machine cannot be reached for Stop, the app says so and keeps following: the run is
+  still going.
+- **Approvals wait.** Without "Always allow", a run stops at its first write or command and waits, as long as it takes,
+  until you open the app and answer. There are no notifications yet, so for a long unattended task turn "Always allow"
+  on (read the risks above first). Turning it on also releases a request that is already waiting.
+- **Runs live in the runner's memory.** A finished run's transcript stays until the next run in that thread, so a phone
+  that was off overnight still gets all of it. If the runner restarts (a reboot, setting the machine up again), a run
+  that was going is lost; the thread then shows *Interrupted*.
+- **Out of contact.** If the machine does not answer for about two minutes, the thread shows *Interrupted*; opening it
+  asks again, and picks the run back up if it is still there.
+- **Older runners** (set up before this) cannot host runs. The app notices, runs the loop on the phone as before, and
+  says so; set the machine up again to update it.
+- Threads on **this phone** still run in the app and stop when it is closed.
+
 ## How it works (own server)
 
 1. **Setup (once, over SSH).** In Settings, "Set up a machine". Give a host, user and a password or private key.
@@ -67,9 +89,19 @@ This is remote code execution on purpose, so:
   timeout, and the whole process tree is killed on timeout or when you press Stop.
 - **Blast radius:** the service runs as `kamal-runner`, not root, with `NoNewPrivileges`, `ProtectSystem=strict`,
   `ProtectHome` and `PrivateTmp`; it can write only under `/var/lib/kamal-runner`.
-- **Your Ollama key never goes to the machine.**
+- **Your Ollama key goes to the machine, for the length of a run.** The agent's loop runs on the machine (see
+  "Runs that go on without the app"), so it calls the model itself and needs the key. The app sends it with each run,
+  over the pinned TLS connection. The runner keeps it in memory only: it is not written to disk (not in the env file,
+  the service unit, or any run record), not logged, and never in any reply. A test starts a run with a known key and
+  searches every reply and every file under the runner root for it. Also: the machine must be able to reach your
+  Ollama server (`ollama.com`, or your own), since the request now comes from it and not from your phone.
 
 Known limits (see the backlog):
+
+- A command could try to read the key from the runner's memory, because commands run as the same user. On Ubuntu the
+  kernel blocks that by default (`kernel.yama.ptrace_scope=1` stops a child from reading its parent's memory), but that
+  is a system setting, not something the app guarantees. Prefer a machine that holds nothing you care about, and an
+  Ollama key you can revoke.
 
 - Commands run as the same user as the runner process, so a command could read the runner's own token from
   `/proc`. Anyone who gets approval for a command can act with the runner's power; read commands before allowing.

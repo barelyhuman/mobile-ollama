@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Kamal</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1c1c1e"/><stop offset="1" stop-color="#0a0a0b"/>
+    </linearGradient>
+    <path id="p" d="M512 720 C392 620 392 400 512 250 C632 400 632 620 512 720 Z"/>
+  </defs>
+  <rect width="1024" height="1024" rx="230" fill="url(#bg)"/>
+  <g transform="translate(512 560) scale(0.78) translate(-512 -540)">
+    <use href="#p" transform="rotate(-72 512 720)" fill="#6b6b70"/>
+    <use href="#p" transform="rotate(72 512 720)" fill="#6b6b70"/>
+    <use href="#p" transform="rotate(-36 512 720)" fill="#a1a1a6"/>
+    <use href="#p" transform="rotate(36 512 720)" fill="#a1a1a6"/>
+    <use href="#p" fill="#f5f5f7"/>
+    <!-- agent nodes at petal tips -->
+    <g fill="#0a0a0b" stroke="#f5f5f7" stroke-width="10">
+      <circle cx="512" cy="250" r="20"/>
+    </g>
+    <path d="M300 790 Q512 850 724 790" fill="none" stroke="#6b6b70" stroke-width="14" stroke-linecap="round"/>
+  </g>
+</svg>
+
