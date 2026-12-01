@@ -5,6 +5,7 @@ import com.barelyhuman.kamal.agent.ChatItem
 import com.barelyhuman.kamal.agent.ChatRow
 import com.barelyhuman.kamal.agent.groupItems
 import com.barelyhuman.kamal.agent.ToolStatus
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.BorderStroke
@@ -164,7 +165,7 @@ private fun Bubble(label: String, text: String, alignEnd: Boolean) {
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             modifier = Modifier.padding(top = 6.dp),
         ) {
-            Text(text, Modifier.padding(14.dp), fontSize = 16.sp, lineHeight = 24.sp)
+            SelectionContainer { Text(text, Modifier.padding(14.dp), fontSize = 16.sp, lineHeight = 24.sp) }
         }
     }
 }
@@ -223,7 +224,7 @@ private fun ToolCard(item: ChatItem.ToolCall) {
             val output = item.output
             if (expanded && output != null) {
                 Spacer(Modifier.height(8.dp))
-                Text(output, fontSize = 12.sp, lineHeight = 17.sp, fontFamily = FontFamily.Monospace)
+                SelectionContainer { Text(output, fontSize = 12.sp, lineHeight = 17.sp, fontFamily = FontFamily.Monospace) }
             }
         }
     }
