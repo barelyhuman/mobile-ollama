@@ -74,8 +74,12 @@ class Grep(private val ws: Workspace) : Tool {
     )
 
     override suspend fun execute(args: Args): ToolResult {
-        val regex = runCatching { Regex(args.string("pattern")) }
-            .getOrElse { throw ToolException("error: invalid regex: ${it.message?.lineSequence()?.first()}") }
+        // Models often search for code as typed ("total(", "a[0]"); an invalid regex is searched as literal text.
+        var note = ""
+        val regex = runCatching { Regex(args.string("pattern")) }.getOrElse {
+            note = "[invalid regex (${it.message?.lineSequence()?.first()?.trim()}); searched for the literal text instead]\n"
+            Regex(Regex.escape(args.string("pattern")))
+        }
         val start = ws.resolve(args.stringOrNull("path") ?: ".")
         if (!start.exists()) throw ToolException("error: ${args.stringOrNull("path")} does not exist")
         val glob = args.stringOrNull("glob")?.takeIf { it.isNotBlank() }?.let { Glob(it) }
@@ -98,8 +102,8 @@ class Grep(private val ws: Workspace) : Tool {
             if (truncated) break
         }
         if (searched == 0) return ToolResult("no matches: no files were searched. Check the path and glob (try without a glob)")
-        if (hits.isEmpty()) return ToolResult("no matches (searched $searched file${if (searched == 1) "" else "s"})")
-        return ToolResult(hits.joinToString("\n") + if (truncated) "\n[stopped at 100 matches; narrow the pattern or path]" else "")
+        if (hits.isEmpty()) return ToolResult(note + "no matches (searched $searched file${if (searched == 1) "" else "s"})")
+        return ToolResult(note + hits.joinToString("\n") + if (truncated) "\n[stopped at 100 matches; narrow the pattern or path]" else "")
     }
 }
 

@@ -106,6 +106,16 @@ class FileToolsTest {
         assertEquals("src/a.kt:1: fun foo() {}", run("grep", "pattern" to "foo", "glob" to "*.kt").output)
         assertEquals("src/a.kt:1: fun foo() {}\nsrc/b.txt:1: fun foo".lines().sorted(), run("grep", "pattern" to "foo").output.lines().sorted())
         assertEquals("no matches (searched 2 files)", run("grep", "pattern" to "zzz").output)
+    }
+
+    @Test fun `grep searches an invalid regex as literal text and says so`() = runTest {
+        file("shop.py", "print(total(100, 20))\n")
+        file("other.py", "subtotal = 1\n")
+        val r = run("grep", "pattern" to "total(")
+        assertFalse(r.output, r.isError)
+        assertTrue(r.output, r.output.startsWith("[invalid regex"))
+        assertTrue(r.output, r.output.endsWith("shop.py:1: print(total(100, 20))"))
+        assertFalse(r.output, r.output.contains("other.py"))
         assertTrue(run("grep", "pattern" to "(").output.contains("invalid regex"))
     }
 

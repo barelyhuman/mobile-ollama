@@ -9,6 +9,7 @@ import org.junit.Test
 private val harnessLoopProbeNames = listOf(
     "edit-crlf-file", "edit-with-pasted-line-numbers", "ambiguous-delete-asks-first",
     "args-with-foreign-names", "run-command-with-cmd-arg", "fix-failure-after-noisy-output",
+    "grep-for-calls-with-paren", "recover-from-failed-command",
 )
 
 class ScenariosTest {
@@ -28,6 +29,13 @@ class ScenariosTest {
             val r = EvalRunner.run(s, ScriptedModel(listOf(com.barelyhuman.kamal.agent.Message.assistant("Done."))), "scripted")
             assertTrue("$name passed without doing anything", !r.passed)
         }
+    }
+
+    @Test fun `searching for code text with a paren is not a tool error`() = runTest {
+        val s = builtinScenarios.first { it.name == "grep-for-calls-with-paren" }
+        val r = EvalRunner.run(s, ScriptedModel(s.script), "scripted")
+        assertTrue(r.detail, r.passed)
+        assertEquals(0, r.toolErrors)
     }
 
     @Test fun `recover-from-error records exactly one tool error`() = runTest {

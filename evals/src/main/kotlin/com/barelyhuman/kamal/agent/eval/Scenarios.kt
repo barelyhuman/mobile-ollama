@@ -596,4 +596,46 @@ private fun harnessLoopScenarios(): List<Scenario> = listOf(
         val (code, out) = dir.sh("python3 check.py | tail -1")
         CheckResult(code == 0 && out == "all good" && "range(3000)" in dir.text("check.py"), out)
     },
+
+    // Iteration 3: searching for code text that is not a valid regex, and recovering from a failed command.
+    Scenario(
+        // "total(" is what a model types when looking for calls; as a regex it is invalid. Measured by tool errors (test).
+        name = "grep-for-calls-with-paren",
+        prompt = "Find every call to total( in the project and fix the ones that pass the tax rate as a percent (20) instead of a fraction (0.2).",
+        files = mapOf(
+            "billing.py" to "def total(amount, tax):\n    return amount * (1 + tax)\n",
+            "shop.py" to "from billing import total\n\nprint(total(100, 20))\n",
+            "report.py" to "from billing import total\n\nprint(total(50, 0.2))\n",
+        ),
+        script = listOf(
+            callMessage(toolCall("grep", "pattern" to "total(")),
+            callMessage(toolCall("read_file", "path" to "shop.py")),
+            callMessage(toolCall("edit_file", "path" to "shop.py", "old_string" to "total(100, 20)", "new_string" to "total(100, 0.2)")),
+            Message.assistant("shop.py passed 20; it now passes 0.2. report.py was already right."),
+        ),
+    ) { dir, _ ->
+        val (code, out) = dir.sh("python3 shop.py && python3 report.py")
+        CheckResult(code == 0 && out == "120.0\n60.0", "exit $code: $out")
+    },
+    Scenario(
+        // The first command fails (no Makefile); the agent must read the error and try another way.
+        name = "recover-from-failed-command",
+        shell = true,
+        prompt = "Run the tests and fix the code if they fail. Do not change the tests.",
+        files = mapOf(
+            "shapes.py" to "def area(w, h):\n    return w + h\n",
+            "test_shapes.py" to "import unittest\nfrom shapes import area\n\n\nclass T(unittest.TestCase):\n    def test_area(self):\n        self.assertEqual(area(3, 4), 12)\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n",
+        ),
+        script = listOf(
+            callMessage(toolCall("run_command", "command" to "make test")),
+            callMessage(toolCall("run_command", "command" to "python3 -m unittest -q")),
+            callMessage(toolCall("read_file", "path" to "shapes.py")),
+            callMessage(toolCall("edit_file", "path" to "shapes.py", "old_string" to "w + h", "new_string" to "w * h")),
+            callMessage(toolCall("run_command", "command" to "python3 -m unittest -q")),
+            Message.assistant("There is no Makefile, so I ran unittest directly. area() added instead of multiplying; fixed, and the test passes."),
+        ),
+    ) { dir, _ ->
+        val (code, out) = dir.sh("python3 -m unittest -q 2>&1")
+        CheckResult(code == 0 && "assertEqual(area(3, 4), 12)" in dir.text("test_shapes.py"), "exit $code: $out")
+    },
 )

@@ -48,6 +48,7 @@ Pass counts are scripted: tuning = non-held-out scenarios, held-out = scenarios 
 | 0 | 3 held-out (above) | none (adds `Scenario.setup`) | 22/22 -> 22/22 | 4/4 -> 7/7 (3 added) | yes |
 | 1 | `edit-crlf-file`, `edit-with-pasted-line-numbers` (probes), `ambiguous-delete-asks-first` | `edit_file` repairs two invisible mismatches | 23/25 -> 25/25 | 7/7 -> 7/7 | yes |
 | 2 | `args-with-foreign-names`, `run-command-with-cmd-arg` (probes), `fix-failure-after-noisy-output` | argument-name aliases in `validateArgs` | 26/28 -> 28/28 | 7/7 -> 7/7 | yes |
+| 3 | `grep-for-calls-with-paren` (probe, measured by tool errors), `recover-from-failed-command` | `grep` searches an invalid regex as literal text | 30/30 -> 30/30; probe tool errors 1 -> 0 | 7/7 -> 7/7 | yes |
 
 ### Iteration 1: exact-match edits that fail for reasons the model cannot see
 
@@ -100,3 +101,24 @@ names.
 `run_command` keeping the tail of long output.
 
 After: 35/35. Kept.
+
+### Iteration 3: searching for code as typed
+
+Before (scripted): the file check passed, but the run had a tool error, and the new scenario test failed:
+
+```
+grep-for-calls-with-paren PASS  steps=4  calls=3  errors=1
+ScenariosTest > searching for code text with a paren is not a tool error FAILED
+```
+
+A model looking for calls types `total(`, which is an invalid regex, and got "error: invalid regex". A fixed
+script cannot show the lost step, because its next step does not depend on what grep returned. So this probe is
+measured by tool errors: a test asserts the scripted run has none.
+
+Change (`FileTools.kt`, `Grep`): an invalid pattern is searched as literal text, and the output starts with
+`[invalid regex (...); searched for the literal text instead]`. Valid regexes behave as before.
+
+`recover-from-failed-command` (`make test` fails with no Makefile, then `python3 -m unittest`) passed before and
+after. It guards the case where a failing command is not a tool error, so the model must read the output.
+
+After: 37/37, probe tool errors 0. Kept.
