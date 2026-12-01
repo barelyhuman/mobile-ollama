@@ -103,6 +103,14 @@ class AgentLoopTest {
         assertTrue(results[2], results[2].contains("already called list_dir"))
     }
 
+    @Test fun `the same call spread out among other calls is not a loop`() = runTest {
+        val a = callMessage(toolCall("list_dir"))
+        val replies = (0 until 8).flatMap { listOf(a, callMessage(toolCall("grep", "pattern" to "p$it"))) } + Message.assistant("done")
+        val (loop, _, _) = setup(replies)
+        val r = loop.run(listOf(Message.user("go")))
+        assertEquals(FinishReason.COMPLETED, r.reason)
+    }
+
     @Test fun `there is no step limit`() = runTest {
         // 60 distinct tool calls, far past the old limit of 25, then a final answer.
         val replies = List(60) { callMessage(toolCall("grep", "pattern" to "p$it")) } + Message.assistant("done")

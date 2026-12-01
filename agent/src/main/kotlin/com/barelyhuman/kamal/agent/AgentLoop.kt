@@ -13,7 +13,7 @@ data class AgentConfig(
     val maxToolOutputChars: Int = 8_000,
     /** Rough budget (chars, ~4 per token) for what is sent to the model. Old tool output is elided past it. */
     val contextCharBudget: Int = 48_000,
-    /** Identical (tool, args) calls: the 3rd gets a warning instead of running, the 5th ends the run. */
+    /** Identical (tool, args) calls in a row: the 3rd gets a warning instead of running, the 5th ends the run. */
     val loopWarnAt: Int = 3,
     val loopAbortAt: Int = 5,
     /** Open models sometimes return nothing at all mid-task; prod them this many times before giving up. */
@@ -131,6 +131,9 @@ class AgentLoop(
         checked as ArgsResult.Ok
 
         val key = name + checked.normalized.toString()
+        // Only back-to-back repeats count: a different call in between (state may have changed) starts over, so a
+        // long run is not stopped for legitimately re-running something like `git status` many steps apart.
+        if (seen.keys.singleOrNull() != key) seen.clear()
         val count = (seen[key] ?: 0) + 1
         seen[key] = count
         if (count >= config.loopWarnAt) {
