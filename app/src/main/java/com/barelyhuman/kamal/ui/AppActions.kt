@@ -23,6 +23,12 @@ interface AppActions {
     fun stop() {}
     fun respond(allow: Boolean) {}
     fun clearNotes() {}
+    /** Changes the open thread's model; it is saved with the thread and used from the next message. */
+    fun chooseThreadModel(model: String) {}
+    /** Loads the model list for the chat's model sheet, without opening the new-thread picker. */
+    fun loadModels() {}
+    /** Deletes the open thread (stopping its run) and goes back to the list. */
+    fun deleteOpenThread() {}
 
     // Remote workspaces
     fun openRemoteSetup() {}

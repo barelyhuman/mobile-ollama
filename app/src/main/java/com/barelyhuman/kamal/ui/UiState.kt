@@ -79,6 +79,8 @@ data class UiState(
     val environments: List<RemoteEnvironment> = emptyList(),
     val models: List<ModelInfo> = emptyList(),
     val loadingModels: Boolean = false,
+    /** Why the model list could not be loaded for the chat's model sheet. */
+    val modelsError: String? = null,
     val modelPickerOpen: Boolean = false,
     val workspacePickerOpen: Boolean = false,
     val chat: ChatState? = null,

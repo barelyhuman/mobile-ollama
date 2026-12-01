@@ -13,6 +13,12 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onAllNodesWithTag
+import com.barelyhuman.kamal.agent.ModelInfo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import com.barelyhuman.kamal.agent.AppSettings
@@ -43,6 +49,8 @@ private class Recorder : AppActions {
     override fun openSettings() { calls += "openSettings" }
     override fun closeChat() { calls += "closeChat" }
     override fun respond(allow: Boolean) { calls += "respond:$allow" }
+    override fun deleteThread(id: String) { calls += "delete:$id" }
+    override fun chooseThreadModel(model: String) { calls += "model:$model" }
     override fun send(text: String) { calls += "send:$text" }
     override fun chooseWorkspace(workspace: String) { calls += "workspace:$workspace" }
     override fun answerHostKey(trust: Boolean) { calls += "hostkey:$trust" }
@@ -94,7 +102,7 @@ class ScreensTest {
         rule.setContent { KamalTheme { ThreadListScreen(UiState(threads = listOf(thread)), rec) } }
         rule.onNodeWithText("Add your Ollama API key to get started.").assertIsDisplayed()
         rule.onNodeWithText("Fix the typo").performClick()
-        rule.onNodeWithText("New thread").performClick()
+        rule.onNodeWithContentDescription("New thread").performClick()
         assertEquals(listOf("open:t1", "newThread"), rec.calls)
     }
 
@@ -114,10 +122,10 @@ class ScreensTest {
             KamalTheme { ChatScreen(chatState(items, pending = PendingApproval("write_file", "hello.txt\nhi"), running = true), rec) }
         }
         rule.onNodeWithText("make hello.txt").assertIsDisplayed()
-        rule.onNodeWithText("▸ write_file", substring = true).assertIsDisplayed() // calls start folded
-        rule.onNodeWithText("▸ write_file", substring = true).performClick()
-        rule.onNodeWithText("write_file").assertIsDisplayed()
-        rule.onNodeWithText("[ ALLOW WRITE_FILE? ]").assertIsDisplayed()
+        // a group with a call still running is open: headed "Working…", with the call's own row under it
+        rule.onNodeWithText("Working…").assertIsDisplayed()
+        rule.onNodeWithText("Writing hello.txt").assertIsDisplayed()
+        rule.onNodeWithText("Allow write_file?").assertIsDisplayed()
         rule.onNodeWithText("Allow").performClick()
         rule.onNodeWithText("Deny").performClick()
         assertEquals(listOf("respond:true", "respond:false"), rec.calls)
@@ -133,11 +141,16 @@ class ScreensTest {
             ChatItem.Assistant(5, "finished"),
         )
         rule.setContent { KamalTheme { ChatScreen(chatState(items), Recorder()) } }
-        rule.onNodeWithText("▸ 3 tool calls · 1 failed").assertIsDisplayed()
-        rule.onNodeWithText("run_command").assertDoesNotExist()
-        rule.onNodeWithText("▸ 3 tool calls · 1 failed").performClick()
-        rule.onNodeWithText("▾ 3 tool calls · 1 failed").assertIsDisplayed()
-        rule.onNodeWithText("run_command").assertIsDisplayed()
+        val summary = "Read 1 file · ran 1 command · searched 1 time · 1 failed"
+        rule.onNodeWithText(summary).assertIsDisplayed()
+        rule.onNodeWithText("Ran ls").assertDoesNotExist() // folded
+        rule.onNodeWithText(summary).performClick()
+        rule.onNodeWithText(summary).assertIsDisplayed() // now the open card's header
+        rule.onNodeWithText("Ran ls").assertIsDisplayed()
+        rule.onNodeWithText("failed").assertIsDisplayed()
+        rule.onNodeWithText("error: nope").assertDoesNotExist() // output opens on its own tap
+        rule.onNodeWithText("Ran ls").performClick()
+        rule.onNodeWithText("error: nope").assertIsDisplayed()
         rule.onNodeWithText("finished").assertIsDisplayed()
     }
 
@@ -145,18 +158,22 @@ class ScreensTest {
         val rec = Recorder()
         rule.setContent { KamalTheme { ChatScreen(chatState(), rec) } }
         rule.onNode(hasSetTextAction()).performTextInput("hello there")
-        rule.onNodeWithText("Send").performClick()
+        rule.onNodeWithContentDescription("Send").performClick()
         assertEquals(listOf("send:hello there"), rec.calls)
     }
 
     @Test fun `notes are visible per thread`() {
         rule.setContent { KamalTheme { ChatScreen(chatState(notes = "- Name is Priya\n"), Recorder()) } }
-        rule.onNodeWithText("Notes ●").performClick()
+        rule.onNodeWithContentDescription("Thread options").performClick()
+        rule.onNodeWithText("Saved").assertIsDisplayed() // the menu says notes exist
+        rule.onNodeWithText("Notes").performClick()
         rule.onNodeWithText("- Name is Priya", substring = true).assertIsDisplayed()
     }
 
     @Test fun `empty notes say so`() {
         rule.setContent { KamalTheme { ChatScreen(chatState(), Recorder()) } }
+        rule.onNodeWithContentDescription("Thread options").performClick()
+        rule.onNodeWithText("Saved").assertDoesNotExist()
         rule.onNodeWithText("Notes").performClick()
         rule.onNodeWithText("Nothing saved yet", substring = true).assertIsDisplayed()
     }
@@ -202,18 +219,26 @@ class ScreensTest {
             "d" to ThreadStatus.Failed, "e" to ThreadStatus.Stopped,
         ) // "f" has nothing to flag
         rule.setContent { KamalTheme { ThreadListScreen(UiState(apiKey = "k", threads = threads, threadStatus = status), Recorder()) } }
-        rule.onNodeWithText("● Needs your approval").assertIsDisplayed()
-        rule.onNodeWithText("● Running…").assertIsDisplayed()
-        rule.onNodeWithText("● New reply").assertIsDisplayed()
-        rule.onNodeWithText("● Last run failed").assertIsDisplayed()
-        rule.onNodeWithText("● Stopped").assertIsDisplayed()
+        rule.onNodeWithText("Approve").assertIsDisplayed()
+        rule.onNodeWithText("Running").assertIsDisplayed()
+        rule.onNodeWithText("New reply").assertIsDisplayed()
+        rule.onNodeWithText("Failed").assertIsDisplayed()
+        rule.onNodeWithText("Stopped").assertIsDisplayed()
         rule.onNodeWithContentDescription("Status: Needs your approval").assertIsDisplayed()
-        rule.onAllNodesWithText("●", substring = true).assertCountEquals(5)
+        // a red dot only where the person is needed: the approval and the new reply
+        rule.onAllNodesWithTag("attention-dot", useUnmergedTree = true).assertCountEquals(2)
     }
 
     @Test fun `threads on a machine say so in the list`() {
         val onMachine = thread.copy(workspace = "remote:e1")
         rule.setContent { KamalTheme { ThreadListScreen(UiState(apiKey = "k", threads = listOf(onMachine), environments = listOf(machine)), Recorder()) } }
+        // the row no longer shows where it lives in text; a screen reader still hears it
+        rule.onNodeWithContentDescription("On Build box", substring = true).assertExists()
+    }
+
+    @Test fun `the chat header says which model and machine the thread uses`() {
+        val base = chatState()
+        rule.setContent { KamalTheme { ChatScreen(base.copy(chat = base.chat!!.copy(workspace = "remote:e1", workspaceLabel = "Build box")), Recorder()) } }
         rule.onNodeWithText("glm-5.3 · Build box", substring = true).assertIsDisplayed()
     }
 
@@ -466,6 +491,10 @@ class ScreensTest {
 
     // ---- renaming threads ----
 
+    private fun openRowMenu(title: String) {
+        rule.onNodeWithText(title).performTouchInput { longClick() }
+    }
+
     private fun editableText(): String =
         rule.onNodeWithTag("rename-field").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text
 
@@ -473,6 +502,7 @@ class ScreensTest {
         val rec = Recorder()
         rule.setContent { KamalTheme { ThreadListScreen(UiState(apiKey = "k", threads = listOf(thread)), rec) } }
         rule.onNodeWithTag("rename-field").assertDoesNotExist()
+        openRowMenu("Fix the typo")
         rule.onNodeWithText("Rename").performClick()
         assertEquals("Fix the typo", editableText())
         rule.onNodeWithTag("rename-field").performTextReplacement("Release plan")
@@ -484,7 +514,8 @@ class ScreensTest {
     @Test fun `while renaming, the row is the editor and the thread is not opened`() {
         val rec = Recorder()
         rule.setContent { KamalTheme { ThreadListScreen(UiState(apiKey = "k", threads = listOf(thread, thread.copy(id = "t2", title = "Other"))), rec) } }
-        rule.onAllNodesWithText("Rename")[0].performClick() // the first row's link
+        openRowMenu("Fix the typo")
+        rule.onNodeWithText("Rename").performClick() // the menu item of the held (first) row
         rule.onNodeWithTag("rename-field").assertExists()
         rule.onNodeWithText("Other").assertExists() // the other thread is still listed normally
         assertTrue(rec.calls.isEmpty())
@@ -493,6 +524,7 @@ class ScreensTest {
     @Test fun `a blank name cannot be saved and cancel changes nothing`() {
         val rec = Recorder()
         rule.setContent { KamalTheme { ThreadListScreen(UiState(apiKey = "k", threads = listOf(thread)), rec) } }
+        openRowMenu("Fix the typo")
         rule.onNodeWithText("Rename").performClick()
         rule.onNodeWithTag("rename-field").performTextReplacement("   ")
         rule.onNodeWithText("Save").assertIsNotEnabled()
@@ -505,17 +537,19 @@ class ScreensTest {
     @Test fun `a very long name is cut to 80 characters when saved`() {
         val rec = Recorder()
         rule.setContent { KamalTheme { ThreadListScreen(UiState(apiKey = "k", threads = listOf(thread)), rec) } }
+        openRowMenu("Fix the typo")
         rule.onNodeWithText("Rename").performClick()
         rule.onNodeWithTag("rename-field").performTextReplacement("x".repeat(150))
         rule.onNodeWithText("Save").performClick()
         assertEquals(listOf("rename:t1:" + "x".repeat(80)), rec.calls)
     }
 
-    @Test fun `tapping the title inside a chat renames that thread in place`() {
+    @Test fun `renaming from the chat's options menu renames that thread in place`() {
         val rec = Recorder()
         rule.setContent { KamalTheme { ChatScreen(chatState(), rec) } }
         rule.onNodeWithTag("rename-field").assertDoesNotExist()
-        rule.onNodeWithContentDescription("Rename thread").performClick()
+        rule.onNodeWithContentDescription("Thread options").performClick()
+        rule.onNodeWithText("Rename").performClick()
         assertEquals("Fix the typo", editableText())
         rule.onNodeWithTag("rename-field").performTextReplacement("Typos")
         rule.onNodeWithText("Save").performClick()
@@ -527,5 +561,45 @@ class ScreensTest {
         rule.setContent { KamalTheme { SettingsScreen(UiState(apiKey = "k"), Recorder()) } }
         rule.onNodeWithContentDescription("Rename thread").assertDoesNotExist()
     }
-}
 
+    @Test fun `long press on a row shows Rename and Delete without opening the thread, and Delete asks first`() {
+        val rec = Recorder()
+        rule.setContent { KamalTheme { ThreadListScreen(UiState(apiKey = "k", threads = listOf(thread, thread.copy(id = "t2", title = "Other"))), rec) } }
+        rule.onNodeWithText("Rename").assertDoesNotExist()
+        openRowMenu("Fix the typo")
+        rule.onNodeWithText("Rename").assertIsDisplayed()
+        rule.onNodeWithText("Delete").assertIsDisplayed()
+        assertTrue("a long press does not open the thread", rec.calls.isEmpty())
+        rule.onNodeWithText("Delete").performClick()
+        assertTrue("nothing deleted before confirming", rec.calls.isEmpty())
+        rule.onNodeWithText("Delete thread?").assertIsDisplayed()
+        rule.onAllNodesWithText("Delete").onLast().performClick() // the dialog's button
+        assertEquals(listOf("delete:t1"), rec.calls)
+    }
+
+    @Test fun `swiping a row left reveals Rename and Delete`() {
+        val rec = Recorder()
+        rule.setContent { KamalTheme { ThreadListScreen(UiState(apiKey = "k", threads = listOf(thread)), rec) } }
+        rule.onNodeWithText("Fix the typo").performTouchInput { swipeLeft() }
+        rule.waitForIdle()
+        rule.onNodeWithText("Delete").assertIsDisplayed()
+        rule.onNodeWithText("Rename").assertIsDisplayed()
+        rule.onNodeWithText("Delete").performClick()
+        rule.onNodeWithText("Delete thread?").assertIsDisplayed()
+        rule.onNodeWithText("Cancel").performClick()
+        assertTrue(rec.calls.isEmpty())
+    }
+
+    @Test fun `the model sheet opens from the composer chip and picking a model calls chooseThreadModel`() {
+        val rec = Recorder()
+        val state = chatState().copy(models = listOf(ModelInfo("glm-5.3"), ModelInfo("qwen3")))
+        rule.setContent { KamalTheme { ChatScreen(state, rec) } }
+        rule.onNode(hasSetTextAction()).performClick() // the chip shows once the composer is open
+        rule.onNodeWithContentDescription("Choose model, now glm-5.3").performClick()
+        rule.onNodeWithText("Used for your next messages in this thread.").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Current model").assertIsDisplayed()
+        rule.onNodeWithText("qwen3").performClick()
+        assertEquals(listOf("model:qwen3"), rec.calls)
+        rule.onNodeWithText("Used for your next messages in this thread.").assertDoesNotExist()
+    }
+}

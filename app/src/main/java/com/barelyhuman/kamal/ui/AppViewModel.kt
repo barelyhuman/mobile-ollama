@@ -365,6 +365,34 @@ class AppViewModel(
         updateChat { it.copy(notes = "") }
     }
 
+    override fun chooseThreadModel(model: String) {
+        val id = activeThread ?: return
+        val clean = model.trim()
+        if (clean.isEmpty()) return
+        // FileThreadStore has no setter for the model; write its thread.json the same way it does, under its lock.
+        synchronized(deps.threads) {
+            val meta = deps.threads.meta(id) ?: return
+            if (meta.model == clean) return@synchronized
+            val target = File(deps.threads.workspace(id).parentFile, "thread.json")
+            val tmp = File(target.parentFile, "thread.json.tmp")
+            tmp.writeText(com.barelyhuman.kamal.agent.AgentJson.encodeToString(ThreadMeta.serializer(), meta.copy(model = clean)))
+            if (!tmp.renameTo(target)) { target.writeText(tmp.readText()); tmp.delete() }
+        }
+        log("thread", "thread $id now uses $clean")
+        updateChat { if (it.threadId == id) it.copy(model = clean) else it }
+        publish()
+    }
+
+    override fun loadModels() {
+        val s = _state.value
+        _state.update { it.copy(modelsError = null) }
+        loadModels(s.settings, s.apiKey) { msg -> _state.update { it.copy(modelsError = msg) } }
+    }
+
+    override fun deleteOpenThread() {
+        activeThread?.let(::deleteThread) // stops its run and closes the chat
+    }
+
     // --- settings ---
 
     override fun openSettings() = _state.update { it.copy(screen = Screen.Settings, settingsMessage = null) }

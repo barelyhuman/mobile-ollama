@@ -88,6 +88,10 @@ class AppViewModelTest {
     private var runsHook: (RemoteEnvironment, String) -> RemoteRuns = { env, token -> RemoteRuns(env.url, token, env.certSha256.ifBlank { null }) }
     private var runner: RunnerServer? = null
     private var lastModel: ScriptedModel? = null
+    /** The model name each run's client was made for, in order. */
+    private val factoryModels = mutableListOf<String>()
+    /** When set, listing models fails with this message. */
+    private var modelsError: String? = null
     private val digitalOcean = FakeDigitalOcean()
     private val doLogin = SshKeyMaterial.generate(2048)
     private val doHost = SshKeyMaterial.generate(2048)
@@ -109,8 +113,8 @@ class AppViewModelTest {
         if (initial != null) settings.save(initial)
         val deps = AppDeps(
             threads = threads, settings = settings, secrets = secrets,
-            modelFactory = { _, _, _ -> ScriptedModel(scripts.removeFirst()).also { lastModel = it } as ModelClient },
-            listModels = { _, _ -> models },
+            modelFactory = { _, m, _ -> factoryModels += m; ScriptedModel(scripts.removeFirst()).also { lastModel = it } as ModelClient },
+            listModels = { _, _ -> modelsError?.let { throw java.io.IOException(it) } ?: models },
             environments = environments,
             runnerDist = { "dist".toByteArray() },
             sshConnect = { t, a, c -> connectHook(t, a, c) },
@@ -463,6 +467,103 @@ class AppViewModelTest {
         assertEquals(Screen.Threads, vm.state.value.screen)
         assertTrue(vm.state.value.threads.isEmpty())
         assertNull(threads.meta(id))
+    }
+
+    // ---------- the open thread's model, the model sheet, deleting from the chat ----------
+
+    @Test fun `choosing a model for the open thread is saved and used from the next message`() = runTest {
+        val vm = newVm()
+        vm.newThread()
+        val id = vm.state.value.chat!!.threadId
+        scripts += listOf(Message.assistant("one"))
+        vm.send("first")
+        advanceUntilIdle()
+        assertEquals(listOf("test-model"), factoryModels)
+
+        vm.chooseThreadModel("alpha")
+        assertEquals("alpha", vm.state.value.chat!!.model)
+        assertEquals("alpha", threads.meta(id)!!.model)
+        assertEquals("alpha", vm.state.value.threads.single { it.id == id }.model)
+        assertEquals(2, threads.messages(id).size) // the transcript is untouched
+
+        scripts += listOf(Message.assistant("two"))
+        vm.send("second")
+        advanceUntilIdle()
+        assertEquals(listOf("test-model", "alpha"), factoryModels)
+
+        vm.closeChat()
+        vm.openThread(id)
+        assertEquals("alpha", vm.state.value.chat!!.model) // and it survives reopening
+        assertEquals("alpha", newVm().state.value.threads.single { it.id == id }.model) // and a restart
+    }
+
+    @Test fun `a blank model or no open thread changes nothing`() = runTest {
+        val vm = newVm()
+        vm.chooseThreadModel("alpha") // nothing open
+        vm.newThread()
+        val id = vm.state.value.chat!!.threadId
+        vm.chooseThreadModel("  ")
+        assertEquals("test-model", vm.state.value.chat!!.model)
+        assertEquals("test-model", threads.meta(id)!!.model)
+    }
+
+    @Test fun `loading models for the sheet does not open the new-thread picker`() = runTest {
+        val vm = newVm()
+        vm.newThread()
+        vm.loadModels()
+        assertTrue(vm.state.value.loadingModels)
+        advanceUntilIdle()
+        val s = vm.state.value
+        assertFalse(s.loadingModels)
+        assertFalse(s.modelPickerOpen)
+        assertEquals(Screen.Chat, s.screen)
+        assertEquals(listOf("alpha", "zeta"), s.models.map { it.name })
+        assertNull(s.modelsError)
+        assertNull(s.error)
+    }
+
+    @Test fun `a model list that fails to load says why in the sheet, not the chat, and a retry clears it`() = runTest {
+        val vm = newVm()
+        vm.newThread()
+        modelsError = "Could not reach ollama.com"
+        vm.loadModels()
+        advanceUntilIdle()
+        assertEquals("Could not reach ollama.com", vm.state.value.modelsError)
+        assertFalse(vm.state.value.loadingModels)
+        assertNull(vm.state.value.error)
+
+        modelsError = null
+        vm.loadModels()
+        assertNull(vm.state.value.modelsError)
+        advanceUntilIdle()
+        assertEquals(2, vm.state.value.models.size)
+    }
+
+    @Test fun `deleting the open thread stops its run, removes it and closes the chat`() = runTest {
+        val vm = newVm()
+        vm.newThread()
+        val keep = vm.state.value.chat!!.threadId
+        vm.closeChat()
+        vm.newThread()
+        val id = vm.state.value.chat!!.threadId
+        scripts += listOf(write("x.txt", "x"), Message.assistant("never"))
+        vm.send("write")
+        advanceUntilIdle()
+        assertEquals("write_file", vm.state.value.pendingApproval?.toolName)
+
+        vm.deleteOpenThread()
+        advanceUntilIdle()
+        val s = vm.state.value
+        assertEquals(Screen.Threads, s.screen)
+        assertNull(s.chat)
+        assertNull(s.pendingApproval)
+        assertFalse(s.running)
+        assertNull(threads.meta(id))
+        assertEquals(listOf(keep), s.threads.map { it.id })
+        assertTrue(s.threadStatus.isEmpty())
+
+        vm.deleteOpenThread() // nothing open: nothing happens
+        assertNotNull(threads.meta(keep))
     }
 
     // ---------- renaming threads ----------
