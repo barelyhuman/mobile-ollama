@@ -90,6 +90,13 @@ class OllamaModelClientTest {
         }
     }
 
+    @Test fun `a non-JSON reply surfaces as OllamaException, not a crash`() = runTest {
+        server.enqueue(MockResponse().setBody("<html>not ollama</html>\n"))
+        try { client().chat(listOf(Message.user("x")), emptyList()); fail() } catch (e: OllamaException) {
+            assertTrue(e.message!!, e.message!!.contains("unexpected reply"))
+        }
+    }
+
     @Test fun `listModels parses tags`() = runTest {
         server.enqueue(MockResponse().setBody("""{"models":[{"name":"glm-5.2","size":1,"extra":1},{"name":"hy4"}]}"""))
         assertEquals(listOf("glm-5.2", "hy4"), client().listModels().map { it.name })

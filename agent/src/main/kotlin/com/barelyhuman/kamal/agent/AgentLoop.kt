@@ -96,6 +96,7 @@ class AgentLoop(
                 add(assistant)
                 return finish(FinishReason.EMPTY_REPLY)
             }
+            nudges = 0 // blank replies only count when they come one after another
             add(assistant)
             if (calls.isEmpty()) return finish(FinishReason.COMPLETED)
 
@@ -123,27 +124,34 @@ class AgentLoop(
         onEvent: (AgentEvent) -> Unit,
     ): Pair<ToolResult, Boolean> {
         val name = call.function.name
-        val tool = tools[name] ?: return fail(
-            "error: unknown tool '$name'. Available tools: ${tools.names.joinToString(", ")}", name, onEvent,
-        )
-        val checked = validateArgs(tool, call.function.arguments)
-        if (checked is ArgsResult.Invalid) return fail(checked.message, name, onEvent)
-        checked as ArgsResult.Ok
-
-        val key = name + checked.normalized.toString()
         // Only back-to-back repeats count: a different call in between (state may have changed) starts over, so a
         // long run is not stopped for legitimately re-running something like `git status` many steps apart.
-        if (seen.keys.singleOrNull() != key) seen.clear()
-        val count = (seen[key] ?: 0) + 1
-        seen[key] = count
+        // Rejected calls (unknown tool, bad arguments) are part of the streak too, so a model that keeps sending them is stopped.
+        fun repeats(key: String): Int {
+            if (seen.keys.singleOrNull() != key) seen.clear()
+            return (seen[key] ?: 0).plus(1).also { seen[key] = it }
+        }
+        fun repeatedMessage(count: Int) = "error: you already called $name with these exact arguments $count times and got the same result. " +
+            "Do something different, or answer with what you know."
+
+        val tool = tools[name]
+        val checked = tool?.let { validateArgs(it, call.function.arguments) }
+        if (tool == null || checked is ArgsResult.Invalid) {
+            val count = repeats("!" + name + call.function.arguments.toString())
+            val message = if (tool == null) "error: unknown tool '$name'. Available tools: ${tools.names.joinToString(", ")}"
+            else (checked as ArgsResult.Invalid).message
+            return if (count >= config.loopWarnAt) fail(repeatedMessage(count), name, onEvent).let { it.first to (count >= config.loopAbortAt) }
+            else fail(message, name, onEvent)
+        }
+        checked as ArgsResult.Ok
+
+        val count = repeats(name + checked.normalized.toString())
         if (count >= config.loopWarnAt) {
-            val msg = "error: you already called $name with these exact arguments $count times and got the same result. " +
-                "Do something different, or answer with what you know."
-            return fail(msg, name, onEvent) .let { it.first to (count >= config.loopAbortAt) }
+            return fail(repeatedMessage(count), name, onEvent).let { it.first to (count >= config.loopAbortAt) }
         }
 
         onEvent(AgentEvent.ToolStarted(name, checked.normalized))
-        val result = when (val decision = permissions.check(tool, checked.args)) {
+        val result = try { when (val decision = permissions.check(tool, checked.args)) {
             is Decision.Deny -> ToolResult("error: the user declined this action (${decision.reason}). Ask what they want instead.", true)
             Decision.Allow -> try {
                 tool.execute(checked.args)
@@ -154,6 +162,10 @@ class AgentLoop(
             } catch (e: Exception) {
                 ToolResult("error: $name failed: ${e.message ?: e::class.simpleName}", true)
             }
+        } } catch (e: CancellationException) {
+            // Stopped while running or waiting for approval: close the row so it does not stay "running".
+            onEvent(AgentEvent.ToolFinished(name, ToolResult("error: stopped by user", true)))
+            throw e
         }
         val capped = result.copy(output = cap(result.output))
         onEvent(AgentEvent.ToolFinished(name, capped))

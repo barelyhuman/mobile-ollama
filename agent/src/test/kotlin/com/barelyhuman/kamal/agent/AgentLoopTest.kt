@@ -191,6 +191,46 @@ class AgentLoopTest {
         assertTrue(results.all { it.content == "error: cancelled by user" })
     }
 
+    @Test fun `isolated blank replies far apart do not end a long run`() = runTest {
+        val ok = callMessage(toolCall("list_dir"))
+        val blank = Message.assistant("  ")
+        val replies = listOf(blank, ok, callMessage(toolCall("grep", "pattern" to "a")), blank, callMessage(toolCall("grep", "pattern" to "b")),
+            blank, callMessage(toolCall("grep", "pattern" to "c")), Message.assistant("done"))
+        val (loop, _, _) = setup(replies)
+        assertEquals(FinishReason.COMPLETED, loop.run(listOf(Message.user("go"))).reason)
+    }
+
+    @Test fun `endless rejected calls are stopped and a rejected call in between does not make repeats consecutive`() = runTest {
+        val bad = callMessage(toolCall("read_file")) // missing the required path
+        val (loop, _, _) = setup(List(20) { bad })
+        assertEquals(FinishReason.LOOP, loop.run(listOf(Message.user("go"))).reason)
+
+        val a = callMessage(toolCall("list_dir"))
+        val other = callMessage(toolCall("rm_rf", "path" to "/")) // unknown tool
+        val (loop2, _, _) = setup(listOf(a, other, a, other, a, Message.assistant("done")))
+        val r = loop2.run(listOf(Message.user("go")))
+        assertEquals(FinishReason.COMPLETED, r.reason)
+        assertTrue(toolMessages(r).none { it.content.contains("already called") })
+    }
+
+    @Test fun `stopping mid-tool finishes the row so it does not stay running`() = runTest {
+        val hang = object : Tool {
+            override val name = "hang"
+            override val description = ""
+            override val params = emptyList<Param>()
+            override val readOnly = true
+            override suspend fun execute(args: Args): ToolResult = awaitCancellation()
+        }
+        val (loop, _, _) = setup(listOf(callMessage(toolCall("hang")), Message.assistant("never")), extraTools = listOf(hang))
+        val events = mutableListOf<AgentEvent>()
+        val job = launch { loop.run(listOf(Message.user("go"))) { events += it } }
+        runCurrent()
+        job.cancelAndJoin()
+        val finished = events.filterIsInstance<AgentEvent.ToolFinished>().single()
+        assertEquals("hang", finished.name)
+        assertTrue(finished.result.output.startsWith("error"))
+    }
+
     @Test fun `over budget the oldest whole turns are dropped but the latest is kept`() = runTest {
         val (loop, model, _) = setup(
             List(4) { Message.assistant("answer $it ".padEnd(300, '.')) },

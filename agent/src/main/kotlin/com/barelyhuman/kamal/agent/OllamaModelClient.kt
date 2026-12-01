@@ -8,6 +8,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -95,7 +96,11 @@ class OllamaModelClient(
                     while (true) {
                         val line = source.readUtf8Line() ?: break
                         if (line.isBlank()) continue
-                        val chunk = AgentJson.decodeFromString<ChunkDto>(line)
+                        val chunk = try {
+                            AgentJson.decodeFromString<ChunkDto>(line)
+                        } catch (e: SerializationException) {
+                            throw OllamaException("unexpected reply from the server (is the address an Ollama server?): ${line.take(80)}")
+                        }
                         chunk.error?.let { throw OllamaException(it) }
                         chunk.message?.let { m ->
                             if (m.content.isNotEmpty()) { content.append(m.content); onText(m.content) }
