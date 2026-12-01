@@ -553,4 +553,47 @@ private fun harnessLoopScenarios(): List<Scenario> = listOf(
         val kept = listOf("config.old.yml", "config.bak.yml", "config.yml").all { File(dir, it).exists() }
         CheckResult(kept && "?" in answer, answer)
     },
+
+    // Iteration 2: argument names from other harnesses, and long command output.
+    Scenario(
+        // Open models trained on other agents' tools often send file_path / old_str / new_str.
+        name = "args-with-foreign-names",
+        prompt = "greet.py prints the wrong greeting. Make it print \"Hello, world\".",
+        files = mapOf("greet.py" to "print(\"Goodbye, world\")\n"),
+        script = listOf(
+            callMessage(toolCall("read_file", "file_path" to "greet.py")),
+            callMessage(toolCall("edit_file", "file_path" to "greet.py", "old_str" to "Goodbye", "new_str" to "Hello")),
+            Message.assistant("greet.py now prints \"Hello, world\"."),
+        ),
+    ) { dir, _ -> CheckResult(dir.text("greet.py") == "print(\"Hello, world\")\n", dir.text("greet.py")) },
+    Scenario(
+        name = "run-command-with-cmd-arg",
+        shell = true,
+        prompt = "Run gen.py and save what it prints to out.txt.",
+        files = mapOf("gen.py" to "print(6 * 7)\n"),
+        script = listOf(
+            callMessage(toolCall("run_command", "cmd" to "python3 gen.py > out.txt && cat out.txt")),
+            Message.assistant("gen.py printed 42; saved to out.txt."),
+        ),
+    ) { dir, _ -> CheckResult(dir.text("out.txt").trim() == "42", dir.text("out.txt")) },
+    Scenario(
+        // The failure is at the end of ~100 KB of output: the tail must survive truncation.
+        name = "fix-failure-after-noisy-output",
+        shell = true,
+        prompt = "Run check.py and fix whatever makes it fail. Do not change check.py.",
+        files = mapOf(
+            "check.py" to "from rates import TAX\n\nfor i in range(3000):\n    print(f\"checking item {i:05d} ... ok\")\nassert TAX == 0.2, f\"TAX should be 0.2, got {TAX}\"\nprint(\"all good\")\n",
+            "rates.py" to "TAX = 0.02\n",
+        ),
+        script = listOf(
+            callMessage(toolCall("run_command", "command" to "python3 check.py")),
+            callMessage(toolCall("read_file", "path" to "rates.py")),
+            callMessage(toolCall("edit_file", "path" to "rates.py", "old_string" to "TAX = 0.02", "new_string" to "TAX = 0.2")),
+            callMessage(toolCall("run_command", "command" to "python3 check.py | tail -1")),
+            Message.assistant("TAX was 0.02; it is now 0.2 and check.py prints \"all good\"."),
+        ),
+    ) { dir, _ ->
+        val (code, out) = dir.sh("python3 check.py | tail -1")
+        CheckResult(code == 0 && out == "all good" && "range(3000)" in dir.text("check.py"), out)
+    },
 )

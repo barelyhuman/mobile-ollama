@@ -8,6 +8,7 @@ import org.junit.Test
 /** Tuning scenarios added by the harness loop whose check must not pass on an untouched workspace. */
 private val harnessLoopProbeNames = listOf(
     "edit-crlf-file", "edit-with-pasted-line-numbers", "ambiguous-delete-asks-first",
+    "args-with-foreign-names", "run-command-with-cmd-arg", "fix-failure-after-noisy-output",
 )
 
 class ScenariosTest {

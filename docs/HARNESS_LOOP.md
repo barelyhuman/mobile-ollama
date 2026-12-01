@@ -47,6 +47,7 @@ Pass counts are scripted: tuning = non-held-out scenarios, held-out = scenarios 
 |---|---|---|---|---|---|
 | 0 | 3 held-out (above) | none (adds `Scenario.setup`) | 22/22 -> 22/22 | 4/4 -> 7/7 (3 added) | yes |
 | 1 | `edit-crlf-file`, `edit-with-pasted-line-numbers` (probes), `ambiguous-delete-asks-first` | `edit_file` repairs two invisible mismatches | 23/25 -> 25/25 | 7/7 -> 7/7 | yes |
+| 2 | `args-with-foreign-names`, `run-command-with-cmd-arg` (probes), `fix-failure-after-noisy-output` | argument-name aliases in `validateArgs` | 26/28 -> 28/28 | 7/7 -> 7/7 | yes |
 
 ### Iteration 1: exact-match edits that fail for reasons the model cannot see
 
@@ -73,3 +74,29 @@ right form. Exact matches behave as before, and text that really contains digit-
 the ambiguous-request case and is a regression guard for the prompt.
 
 After: 32/32. Kept.
+
+### Iteration 2: argument names from other harnesses
+
+Before (scripted):
+
+```
+args-with-foreign-names FAIL  steps=3  calls=2  errors=2  COMPLETED: print("Goodbye, world")
+run-command-with-cmd-arg FAIL  steps=2  calls=1  errors=1  COMPLETED:
+fix-failure-after-noisy-output PASS  steps=5  calls=4  errors=0
+33/35 passed
+```
+
+Models trained on other agents' tools send `file_path`, `old_str`/`new_str` or `cmd`. The call was otherwise right
+but got "missing 'path'", which costs a step at best and derails weaker models.
+
+Change (`Tool.kt`, `resolveAliases`): before validation, rename a known alias to the declared name. It applies only
+when the tool declares that name, the declared name is absent, the alias is not itself a declared param, and
+exactly one alias is present (no guessing between two). Aliases: `path` <- `file_path`/`filepath`/`file`/`filename`,
+`old_string` <- `old_str`/`old_text`, `new_string` <- `new_str`/`new_text`, `command` <- `cmd`. Validation runs in
+the loop, so remote runner tools get it too. The normalized args (used by the repeat detector) carry the declared
+names.
+
+`fix-failure-after-noisy-output` (the assertion fails after ~100 KB of output) passed before and after. It guards
+`run_command` keeping the tail of long output.
+
+After: 35/35. Kept.
