@@ -124,6 +124,23 @@ class ScreensTest {
         rule.onNodeWithText("Stop").assertIsDisplayed()
     }
 
+    @Test fun `runs of tool calls fold into one line that opens on tap and flags failures`() {
+        val items = listOf(
+            ChatItem.User(1, "go"),
+            ChatItem.ToolCall(2, "read_file", "path=a", ToolStatus.Done, "x"),
+            ChatItem.ToolCall(3, "run_command", "command=ls", ToolStatus.Error, "error: nope"),
+            ChatItem.ToolCall(4, "grep", "pattern=p", ToolStatus.Done, "y"),
+            ChatItem.Assistant(5, "finished"),
+        )
+        rule.setContent { KamalTheme { ChatScreen(chatState(items), Recorder()) } }
+        rule.onNodeWithText("▸ 3 tool calls · 1 failed").assertIsDisplayed()
+        rule.onNodeWithText("run_command").assertDoesNotExist()
+        rule.onNodeWithText("▸ 3 tool calls · 1 failed").performClick()
+        rule.onNodeWithText("▾ 3 tool calls · 1 failed").assertIsDisplayed()
+        rule.onNodeWithText("run_command").assertIsDisplayed()
+        rule.onNodeWithText("finished").assertIsDisplayed()
+    }
+
     @Test fun `typing a message sends it`() {
         val rec = Recorder()
         rule.setContent { KamalTheme { ChatScreen(chatState(), rec) } }

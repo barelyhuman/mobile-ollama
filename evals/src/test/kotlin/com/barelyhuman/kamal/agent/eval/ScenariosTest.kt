@@ -39,4 +39,13 @@ class ScenariosTest {
         assertEquals(60, r.toolCalls)
         assertEquals(0, r.toolErrors)
     }
+
+    @Test fun `the same call spread out through a run is not stopped as a loop`() = runTest {
+        val s = builtinScenarios.first { it.name == "relist-between-edits" }
+        val r = EvalRunner.run(s, ScriptedModel(s.script), "scripted")
+        assertTrue(r.detail, r.passed)
+        assertEquals("COMPLETED", r.finishReason)
+        assertEquals(24, r.toolCalls) // list_dir eight times, never consecutively
+        assertEquals(0, r.toolErrors)
+    }
 }
