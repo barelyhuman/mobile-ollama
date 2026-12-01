@@ -33,6 +33,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.barelyhuman.kamal.agent.thread.DEVICE_WORKSPACE
@@ -133,12 +137,18 @@ fun ThreadListScreen(state: UiState, actions: AppActions) {
                         onClick = { actions.openThread(thread.id) },
                         shape = Rounded,
                         color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        // A thread waiting for the person stands out without relying on colour.
+                        // Same 1dp hairline as every other card, only darker, so the row never changes height.
+                        border = BorderStroke(
+                            1.dp,
+                            if (state.threadStatus[thread.id].needsAttention()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
+                        ),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(Modifier.padding(start = 20.dp, top = 14.dp, bottom = 14.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text(thread.title, fontSize = 16.sp, maxLines = 1)
+                                Text(thread.title, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                state.threadStatus[thread.id]?.let { StatusTag(it) }
                                 Text(
                                     listOfNotNull(thread.model, workspaceName(state, thread), timeFormat.format(Instant.ofEpochMilli(thread.updatedAt))).joinToString(" · "),
                                     fontSize = 13.sp,
@@ -228,3 +238,27 @@ fun ThreadListScreen(state: UiState, actions: AppActions) {
 private fun workspaceName(state: UiState, thread: ThreadMeta): String? =
     if (thread.workspace == DEVICE_WORKSPACE) null
     else state.environments.firstOrNull { "$REMOTE_PREFIX${it.id}" == thread.workspace }?.name ?: "removed machine"
+
+private fun ThreadStatus?.needsAttention() = this == ThreadStatus.NeedsApproval || this == ThreadStatus.NewReply
+
+/** Text, not just a colour or a dot, so the state is clear to everyone and to a screen reader. */
+@Composable
+private fun StatusTag(status: ThreadStatus) {
+    val label = when (status) {
+        ThreadStatus.NeedsApproval -> "Needs your approval"
+        ThreadStatus.Running -> "Running…"
+        ThreadStatus.NewReply -> "New reply"
+        ThreadStatus.Failed -> "Last run failed"
+        ThreadStatus.Stopped -> "Stopped"
+        ThreadStatus.Interrupted -> "Interrupted"
+    }
+    Text(
+        "● $label",
+        Modifier.padding(top = 2.dp).semantics { contentDescription = "Status: $label" },
+        fontSize = 13.sp,
+        fontWeight = if (status.needsAttention()) FontWeight.SemiBold else FontWeight.Normal,
+        // Grey unless it needs the person, so the title stays the loudest thing in the row.
+        color = if (status.needsAttention()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+    )
+}

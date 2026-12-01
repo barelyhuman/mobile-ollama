@@ -1,6 +1,9 @@
 package com.barelyhuman.kamal.runner
 
 import com.barelyhuman.kamal.agent.AgentJson
+import com.barelyhuman.kamal.agent.AlwaysAllow
+import com.barelyhuman.kamal.agent.Approval
+import com.barelyhuman.kamal.agent.StartRun
 import com.barelyhuman.kamal.agent.ArgsResult
 import com.barelyhuman.kamal.agent.RemoteToolResult
 import com.barelyhuman.kamal.agent.RunCommand
@@ -56,12 +59,14 @@ class RunnerServer(
     private val host: String = "0.0.0.0",
     private val port: Int = 8080,
     private val tls: TlsConfig? = null,
+    models: ModelFactory = ModelFactory.Ollama,
 ) {
     private val tokenBytes = token.toByteArray()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val calls = ConcurrentHashMap<String, Deferred<ToolResult>>()
     private val registries = ConcurrentHashMap<String, ToolRegistry>()
     private lateinit var server: HttpServer
+    private val runs = RunManager(scope, toolsFor = { id -> registryFor(id).all.toList() }, models = models)
 
     val boundPort: Int get() = server.address.port
 
@@ -85,6 +90,7 @@ class RunnerServer(
     }
 
     fun stop() {
+        runs.stopAll()
         server.stop(0)
         scope.cancel()
         (server.executor as? java.util.concurrent.ExecutorService)?.shutdownNow()
@@ -108,9 +114,49 @@ class RunnerServer(
             method == "GET" && path == "tools" ->
                 send(ex, 200, AgentJson.encodeToString(registryFor(SPEC_WORKSPACE).all.map { it.toRemoteSpec() }))
             method == "POST" && path.startsWith("tools/") -> callTool(ex, path.removePrefix("tools/"))
+            path == "runs" && method == "POST" -> startRun(ex)
+            path.startsWith("runs/") -> runRoute(ex, method, path.removePrefix("runs/"))
             method == "POST" && path.startsWith("cancel/") -> {
                 calls[path.removePrefix("cancel/")]?.cancel()
                 send(ex, 200, """{"ok":true}""")
+            }
+            else -> send(ex, 404, """{"error":"not found"}""")
+        }
+    }
+
+    /** POST /v1/runs?workspace=ID starts a run; 409 if one is already going there. */
+    private fun startRun(ex: HttpExchange) {
+        val workspaceId = query(ex)["workspace"] ?: "default"
+        if (!ID.matches(workspaceId)) return send(ex, 400, """{"error":"invalid workspace id"}""")
+        val body = ex.requestBody.readNBytes(MAX_RUN_BODY + 1)
+        if (body.size > MAX_RUN_BODY) return send(ex, 413, """{"error":"request is too large"}""")
+        val request = runCatching { AgentJson.decodeFromString<StartRun>(body.decodeToString()) }.getOrNull()
+            ?: return send(ex, 400, """{"error":"bad request"}""")
+        if (request.history.isEmpty()) return send(ex, 400, """{"error":"history is empty"}""")
+        if (!runs.start(workspaceId, request)) return send(ex, 409, """{"error":"a run is already in progress here"}""")
+        send(ex, 200, """{"ok":true}""")
+    }
+
+    /** GET /v1/runs/{ws}?from=N, POST /v1/runs/{ws}/approve | stop | always-allow. */
+    private fun runRoute(ex: HttpExchange, method: String, rest: String) {
+        val workspaceId = rest.substringBefore('/')
+        if (!ID.matches(workspaceId)) return send(ex, 400, """{"error":"invalid workspace id"}""")
+        val action = rest.substringAfter('/', "")
+        when {
+            method == "GET" && action.isEmpty() -> {
+                val snap = runs.snapshot(workspaceId, query(ex)["from"]?.toIntOrNull() ?: 0) ?: return send(ex, 404, """{"error":"no run here"}""")
+                send(ex, 200, AgentJson.encodeToString(snap))
+            }
+            method == "POST" && action == "approve" -> {
+                val a = runCatching { AgentJson.decodeFromString<Approval>(ex.requestBody.readNBytes(1_000).decodeToString()) }.getOrNull()
+                    ?: return send(ex, 400, """{"error":"bad request"}""")
+                send(ex, if (runs.approve(workspaceId, a.allow)) 200 else 404, """{"ok":true}""")
+            }
+            method == "POST" && action == "stop" -> send(ex, if (runs.stop(workspaceId)) 200 else 404, """{"ok":true}""")
+            method == "POST" && action == "always-allow" -> {
+                val a = runCatching { AgentJson.decodeFromString<AlwaysAllow>(ex.requestBody.readNBytes(1_000).decodeToString()) }.getOrNull()
+                    ?: return send(ex, 400, """{"error":"bad request"}""")
+                send(ex, if (runs.setAlwaysAllow(workspaceId, a.on)) 200 else 404, """{"ok":true}""")
             }
             else -> send(ex, 404, """{"error":"not found"}""")
         }
@@ -183,6 +229,8 @@ class RunnerServer(
         val ID = Regex("[A-Za-z0-9-]{1,64}")
         const val SPEC_WORKSPACE = "_spec"
         const val MAX_BODY = 5_000_000
-        const val VERSION = "1"
+        const val MAX_RUN_BODY = 20_000_000 // a run starts with the whole transcript
+        /** 2 = can host agent runs (/v1/runs). */
+        const val VERSION = "2"
     }
 }
