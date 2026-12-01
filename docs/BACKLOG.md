@@ -30,12 +30,19 @@ them. Check https://docs.ollama.com before building. Fallback: a third-party sea
 
 **Depends on:** nothing. `web_fetch` (read a result page) is the natural follow-up.
 
-## Keep running when you leave the chat
+## Keep phone-side runs going in the background, and notify
 
-Today, leaving a thread (or the app being killed) stops the run. Progress up to the last message is saved, and
-tool calls cut off mid-run are closed out, so nothing is corrupt, but long tasks cannot continue in the
-background. Needs a foreground service with a notification, a run registry keyed by thread, and a way to
-surface an approval request while the app is closed. Depends on nothing else.
+Runs now continue when you leave a chat or switch threads (one run per thread), the list flags threads that need
+approval or have a new reply, and runs on a **machine** go on even if the app is closed (the loop lives on the runner).
+Still missing: runs on **this phone** end when the process does, and nothing tells you that a machine's run is
+waiting for approval or has finished while the app is closed. Needs a foreground service for phone-side runs, and
+notifications (with Allow / Deny) driven by a periodic check of machine runs (WorkManager) or push. Resuming an
+interrupted phone-side run, instead of asking the person to send a message, is a follow-up too.
+
+## Run commands on a machine as a different user
+
+Approved commands run as the same user as the runner, which now also holds the Ollama key in memory during a run.
+Run them as a separate unprivileged user (or in a container) so a command cannot see the runner's token or key.
 
 ## Harden the API key store
 

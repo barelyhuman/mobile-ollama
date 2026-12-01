@@ -17,6 +17,8 @@ interface AppActions {
     fun closeSettings() {}
     fun saveSettings(settings: AppSettings, apiKey: String) {}
     fun testConnection(settings: AppSettings, apiKey: String) {}
+    /** Applies at once and is saved, so it does not depend on pressing Save (and clears an approval already waiting). */
+    fun setAlwaysAllow(on: Boolean) {}
     fun send(text: String) {}
     fun stop() {}
     fun respond(allow: Boolean) {}

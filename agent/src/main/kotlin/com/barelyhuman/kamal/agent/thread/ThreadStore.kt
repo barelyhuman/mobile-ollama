@@ -19,7 +19,17 @@ data class ThreadMeta(
     val updatedAt: Long,
     /** "device" (the phone's sandbox) or "remote:<environment id>". Threads saved before this existed are on the device. */
     val workspace: String = DEVICE_WORKSPACE,
+    /** How the last run ended, so the state survives leaving the chat and restarting the app. */
+    val runState: RunState = RunState.Idle,
+    /** A run finished while the person was elsewhere and they have not opened the thread since. */
+    val unread: Boolean = false,
+    /** Why the last run failed, when [runState] is [RunState.Failed]. */
+    val lastError: String? = null,
 )
+
+/** [Running] is only ever true while this process is alive; after a restart it is reported as [Interrupted]. */
+@Serializable
+enum class RunState { Idle, Running, Stopped, Failed, Interrupted }
 
 const val DEVICE_WORKSPACE = "device"
 const val REMOTE_PREFIX = "remote:"
@@ -74,6 +84,28 @@ class FileThreadStore(
 
     @Synchronized fun setTitle(id: String, title: String) {
         meta(id)?.let { writeMeta(it.copy(title = title.trim().ifEmpty { it.title })) }
+    }
+
+    /** Records how a run is going. Deliberately keeps `updatedAt`, so the list order is not shuffled by status changes. */
+    @Synchronized fun setRun(id: String, state: RunState, error: String? = null, unread: Boolean? = null) {
+        val meta = meta(id) ?: return
+        writeMeta(meta.copy(runState = state, lastError = error, unread = unread ?: meta.unread))
+    }
+
+    /** The person has looked at the thread: clears "new reply" and any finished-run marker. A live run stays Running. */
+    @Synchronized fun markSeen(id: String) {
+        val meta = meta(id) ?: return
+        writeMeta(meta.copy(unread = false, lastError = null, runState = if (meta.runState == RunState.Running) meta.runState else RunState.Idle))
+    }
+
+    /** At startup nothing can really be running: a thread still marked Running lost its run when the process died. */
+    @Synchronized fun interruptRunning(only: (ThreadMeta) -> Boolean = { true }) {
+        for (meta in list().filter { it.runState == RunState.Running && only(it) }) writeMeta(meta.copy(runState = RunState.Interrupted))
+    }
+
+    /** Like [setRun] but for a run that is still going, noting why it is flagged without ending it. */
+    @Synchronized fun setLastError(id: String, error: String?) {
+        meta(id)?.let { writeMeta(it.copy(lastError = error)) }
     }
 
     @Synchronized fun delete(id: String) {

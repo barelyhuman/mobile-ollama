@@ -13,6 +13,9 @@ import com.barelyhuman.kamal.data.RemoteEnvironment
 
 enum class Screen { Threads, Settings, Chat, RemoteSetup, DigitalOceanSetup }
 
+/** What a thread in the list needs the person to know. Threads with nothing to flag are absent from the map. */
+enum class ThreadStatus { NeedsApproval, Running, NewReply, Failed, Stopped, Interrupted }
+
 data class PendingApproval(val toolName: String, val preview: String)
 
 data class ChatState(
@@ -79,6 +82,8 @@ data class UiState(
     val modelPickerOpen: Boolean = false,
     val workspacePickerOpen: Boolean = false,
     val chat: ChatState? = null,
+    val threadStatus: Map<String, ThreadStatus> = emptyMap(),
+    /** Whether the open thread has a run going, and its approval waiting. Both follow the open thread only. */
     val running: Boolean = false,
     val pendingApproval: PendingApproval? = null,
     /** Problem shown in the chat or thread list. */

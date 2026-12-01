@@ -7,6 +7,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -35,6 +36,8 @@ private class Recorder : AppActions {
     var form: SetupForm? = null
     val calls = mutableListOf<String>()
     var saved: Pair<AppSettings, String>? = null
+    var alwaysAllow: Boolean? = null
+    override fun setAlwaysAllow(on: Boolean) { alwaysAllow = on }
     override fun newThread() { calls += "newThread" }
     override fun openThread(id: String) { calls += "open:$id" }
     override fun openSettings() { calls += "openSettings" }
@@ -144,6 +147,7 @@ class ScreensTest {
         rule.setContent { KamalTheme { SettingsScreen(UiState(apiKey = "old"), rec) } }
         rule.onNode(hasSetTextAction() and hasText("Server URL")).performTextReplacement("https://my.server")
         rule.onNodeWithText("Always allow").performClick()
+        assertEquals(true, rec.alwaysAllow) // applied on tap, before Save
         rule.onNodeWithText("Save").performClick()
         val (settings, key) = rec.saved!!
         assertEquals("https://my.server", settings.baseUrl)
@@ -170,6 +174,22 @@ class ScreensTest {
         rule.onNodeWithText("Files and a shell on your machine.").assertIsDisplayed()
         rule.onNodeWithText("Build box").performClick()
         assertEquals(listOf("workspace:remote:e1"), rec.calls)
+    }
+
+    @Test fun `each thread in the list says in words what it needs from you`() {
+        val threads = listOf("a", "b", "c", "d", "e", "f").map { thread.copy(id = it, title = "Thread $it") }
+        val status = mapOf(
+            "a" to ThreadStatus.NeedsApproval, "b" to ThreadStatus.Running, "c" to ThreadStatus.NewReply,
+            "d" to ThreadStatus.Failed, "e" to ThreadStatus.Stopped,
+        ) // "f" has nothing to flag
+        rule.setContent { KamalTheme { ThreadListScreen(UiState(apiKey = "k", threads = threads, threadStatus = status), Recorder()) } }
+        rule.onNodeWithText("● Needs your approval").assertIsDisplayed()
+        rule.onNodeWithText("● Running…").assertIsDisplayed()
+        rule.onNodeWithText("● New reply").assertIsDisplayed()
+        rule.onNodeWithText("● Last run failed").assertIsDisplayed()
+        rule.onNodeWithText("● Stopped").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Status: Needs your approval").assertIsDisplayed()
+        rule.onAllNodesWithText("●", substring = true).assertCountEquals(5)
     }
 
     @Test fun `threads on a machine say so in the list`() {

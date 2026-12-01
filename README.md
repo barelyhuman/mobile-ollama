@@ -8,7 +8,7 @@ on-demand rented GPUs later.
 ## Status
 
 - [x] Ollama Cloud: API key, model list, streaming chat
-- [x] Agent loop with tool calling: read/list/grep/write/edit files in a sandboxed workspace, approval before writes (or "Always allow" in Settings); no step limit
+- [x] Agent loop with tool calling: read/list/grep/write/edit files in a sandboxed workspace, approval before writes (or "Always allow" in Settings); no step limit; runs on a machine go on even if the app is closed
 - [x] Eval harness: scripted regression gate + live model runs ([docs/EVALS.md](docs/EVALS.md))
 - [x] Threads: each has its own conversation, notes and files; chats persist; cog opens Settings (server, key, model, context)
 - [x] Remote workspaces: create a DigitalOcean machine from an API token, or set up your own server over SSH once, then run commands, tests and git on it over HTTPS ([docs/REMOTE.md](docs/REMOTE.md))
