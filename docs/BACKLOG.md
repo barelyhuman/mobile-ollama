@@ -30,12 +30,14 @@ them. Check https://docs.ollama.com before building. Fallback: a third-party sea
 
 **Depends on:** nothing. `web_fetch` (read a result page) is the natural follow-up.
 
-## Keep running when you leave the chat
+## Keep running when the app is in the background
 
-Today, leaving a thread (or the app being killed) stops the run. Progress up to the last message is saved, and
-tool calls cut off mid-run are closed out, so nothing is corrupt, but long tasks cannot continue in the
-background. Needs a foreground service with a notification, a run registry keyed by thread, and a way to
-surface an approval request while the app is closed. Depends on nothing else.
+Runs now continue when you leave a chat or switch threads (one run per thread, tracked in the ViewModel), the list
+flags threads that need approval or have a new reply, and a run the process lost is shown as "Interrupted" after a
+restart. What is still missing: the process itself. Backgrounding the app or the OS killing it still ends every run.
+Needs a foreground service with a notification, and a way to surface an approval request while the app is closed
+(a notification with Allow / Deny). Resuming an interrupted run instead of asking the person to send a message is a
+follow-up too.
 
 ## Harden the API key store
 

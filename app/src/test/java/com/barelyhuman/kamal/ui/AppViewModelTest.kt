@@ -267,23 +267,178 @@ class AppViewModelTest {
         assertEquals("hi", File(threads.workspace(id), "hello.txt").readText())
     }
 
-    @Test fun `leaving a chat mid-approval stops the run and keeps a valid transcript`() = runTest {
+    @Test fun `leaving a chat does not stop the run, the list flags the waiting approval, and reopening shows it`() = runTest {
         val vm = newVm()
         vm.newThread()
         val id = vm.state.value.chat!!.threadId
-        scripts += listOf(write("late.txt", "x"), Message.assistant("never reached"))
+        scripts += listOf(write("late.txt", "x"), Message.assistant("All done."))
         vm.send("write")
         advanceUntilIdle()
         assertNotNull(vm.state.value.pendingApproval)
 
         vm.closeChat()
         advanceUntilIdle()
-        assertFalse(vm.state.value.running)
-        assertNull(vm.state.value.pendingApproval)
+        assertNull("the open chat is gone, so no sheet", vm.state.value.pendingApproval)
+        assertEquals(ThreadStatus.NeedsApproval, vm.state.value.threadStatus[id])
         assertFalse(File(threads.workspace(id), "late.txt").exists())
+
+        vm.openThread(id)
+        assertTrue(vm.state.value.running)
+        assertEquals("write_file", vm.state.value.pendingApproval?.toolName)
+        vm.respond(true)
+        advanceUntilIdle()
+        assertEquals("x", File(threads.workspace(id), "late.txt").readText())
+        assertFalse(vm.state.value.running)
+        assertNull(vm.state.value.threadStatus[id])
         val saved = threads.messages(id)
-        val calls = saved.filter { it.role == "assistant" }.sumOf { it.toolCalls?.size ?: 0 }
-        assertEquals(calls, saved.count { it.role == "tool" })
+        assertEquals(saved.filter { it.role == "assistant" }.sumOf { it.toolCalls?.size ?: 0 }, saved.count { it.role == "tool" })
+    }
+
+    @Test fun `a run that finishes while you are away is flagged as a new reply until you open it`() = runTest {
+        val vm = newVm()
+        vm.newThread()
+        val id = vm.state.value.chat!!.threadId
+        scripts += listOf(Message.assistant("Here is your answer."))
+        vm.send("question")
+        vm.closeChat() // gone before the model has even answered
+        advanceUntilIdle()
+        assertEquals(ThreadStatus.NewReply, vm.state.value.threadStatus[id])
+        assertTrue(threads.meta(id)!!.unread)
+
+        vm.openThread(id)
+        assertNull(vm.state.value.threadStatus[id])
+        assertFalse(threads.meta(id)!!.unread)
+        assertEquals("Here is your answer.", (vm.state.value.chat!!.items.last() as ChatItem.Assistant).text)
+    }
+
+    @Test fun `a run you watched finish is not flagged`() = runTest {
+        val vm = newVm()
+        vm.newThread()
+        val id = vm.state.value.chat!!.threadId
+        scripts += listOf(Message.assistant("Done."))
+        vm.send("go")
+        advanceUntilIdle()
+        vm.closeChat()
+        assertNull(vm.state.value.threadStatus[id])
+    }
+
+    @Test fun `two threads run at once and nothing from one shows up in the other`() = runTest {
+        val vm = newVm()
+        vm.newThread()
+        val a = vm.state.value.chat!!.threadId
+        scripts += listOf(write("a.txt", "from A"), Message.assistant("A finished."))
+        vm.send("task A")
+        advanceUntilIdle()
+        assertNotNull(vm.state.value.pendingApproval)
+
+        vm.closeChat()
+        vm.newThread()
+        val b = vm.state.value.chat!!.threadId
+        assertTrue(a != b)
+        assertFalse("B has no run of its own", vm.state.value.running)
+        assertNull(vm.state.value.pendingApproval)
+        vm.respond(true) // answers only the open thread; A must stay waiting
+        advanceUntilIdle()
+        assertEquals(ThreadStatus.NeedsApproval, vm.state.value.threadStatus[a])
+
+        scripts += listOf(Message.assistant("B says hi."))
+        vm.send("task B")
+        advanceUntilIdle()
+        val bItems = vm.state.value.chat!!.items
+        assertEquals(listOf("task B", "B says hi."), bItems.map { (it as? ChatItem.User)?.text ?: (it as ChatItem.Assistant).text })
+        assertEquals(listOf("user", "assistant"), threads.messages(b).map { it.role })
+        assertEquals(listOf("user", "assistant"), vm.state.value.chat!!.let { threads.messages(it.threadId) }.map { it.role })
+
+        vm.closeChat()
+        vm.openThread(a)
+        vm.respond(true)
+        advanceUntilIdle()
+        assertEquals("from A", File(threads.workspace(a), "a.txt").readText())
+        assertTrue(File(threads.workspace(a), "a.txt").exists() && !File(threads.workspace(b), "a.txt").exists())
+        assertEquals("A finished.", (vm.state.value.chat!!.items.last() as ChatItem.Assistant).text)
+        assertEquals(listOf("user", "assistant", "tool", "assistant"), threads.messages(a).map { it.role })
+    }
+
+    @Test fun `always allow releases waiting approvals in every thread`() = runTest {
+        val vm = newVm()
+        vm.newThread()
+        val a = vm.state.value.chat!!.threadId
+        scripts += listOf(write("a.txt", "1"), Message.assistant("A ok."))
+        vm.send("A")
+        advanceUntilIdle()
+        vm.closeChat()
+        assertEquals(ThreadStatus.NeedsApproval, vm.state.value.threadStatus[a])
+
+        vm.setAlwaysAllow(true)
+        advanceUntilIdle()
+        assertEquals("1", File(threads.workspace(a), "a.txt").readText())
+        assertEquals(ThreadStatus.NewReply, vm.state.value.threadStatus[a])
+    }
+
+    @Test fun `stopping a run is remembered and shown when you come back`() = runTest {
+        val vm = newVm()
+        vm.newThread()
+        val id = vm.state.value.chat!!.threadId
+        scripts += listOf(write("x.txt", "x"), Message.assistant("never"))
+        vm.send("write")
+        advanceUntilIdle()
+        vm.stop()
+        advanceUntilIdle()
+        assertFalse(vm.state.value.running)
+        vm.closeChat()
+        assertEquals(ThreadStatus.Stopped, vm.state.value.threadStatus[id])
+        vm.openThread(id)
+        assertEquals("You stopped the last run.", vm.state.value.error)
+        assertNull(vm.state.value.threadStatus[id])
+    }
+
+    @Test fun `a failed run is flagged on the list and explained when opened`() = runTest {
+        val vm = newVm()
+        vm.newThread()
+        val id = vm.state.value.chat!!.threadId
+        scripts += List(3) { Message.assistant("") } // nothing, after two nudges: the loop gives up
+        vm.send("go")
+        advanceUntilIdle()
+        assertEquals("The model returned an empty reply.", vm.state.value.error)
+        vm.closeChat()
+        assertEquals(ThreadStatus.Failed, vm.state.value.threadStatus[id])
+
+        val restarted = newVm() // and it is remembered across a restart
+        assertEquals(ThreadStatus.Failed, restarted.state.value.threadStatus[id])
+        restarted.openThread(id)
+        assertEquals("The model returned an empty reply.", restarted.state.value.error)
+        assertNull(restarted.state.value.threadStatus[id])
+    }
+
+    @Test fun `a run that was going when the app died shows as interrupted after a restart`() = runTest {
+        val vm = newVm()
+        vm.newThread()
+        val id = vm.state.value.chat!!.threadId
+        scripts += listOf(write("x.txt", "x"), Message.assistant("never"))
+        vm.send("write")
+        advanceUntilIdle()
+        assertEquals("running is saved", com.barelyhuman.kamal.agent.thread.RunState.Running, threads.meta(id)!!.runState)
+
+        val restarted = newVm() // the process "died": same stores, new ViewModel
+        assertEquals(ThreadStatus.Interrupted, restarted.state.value.threadStatus[id])
+        restarted.openThread(id)
+        assertTrue(restarted.state.value.error!!.contains("interrupted"))
+        assertFalse(restarted.state.value.running)
+    }
+
+    @Test fun `deleting a thread that is running cancels its run`() = runTest {
+        val vm = newVm()
+        vm.newThread()
+        val id = vm.state.value.chat!!.threadId
+        scripts += listOf(write("x.txt", "x"), Message.assistant("never"))
+        vm.send("write")
+        advanceUntilIdle()
+        vm.closeChat()
+        vm.deleteThread(id)
+        advanceUntilIdle()
+        assertNull(threads.meta(id))
+        assertTrue(vm.state.value.threadStatus.isEmpty())
+        assertNull(vm.state.value.pendingApproval)
     }
 
     @Test fun `clearing notes and deleting a thread`() = runTest {

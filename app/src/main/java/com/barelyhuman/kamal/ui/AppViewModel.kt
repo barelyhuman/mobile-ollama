@@ -34,6 +34,7 @@ import com.barelyhuman.kamal.agent.summarizeArgs
 import com.barelyhuman.kamal.agent.thread.DEVICE_WORKSPACE
 import com.barelyhuman.kamal.agent.thread.FileThreadStore
 import com.barelyhuman.kamal.agent.thread.REMOTE_PREFIX
+import com.barelyhuman.kamal.agent.thread.RunState
 import com.barelyhuman.kamal.agent.thread.ThreadMeta
 import com.barelyhuman.kamal.agent.titleFrom
 import com.barelyhuman.kamal.agent.toolStatusFor
@@ -150,8 +151,19 @@ class AppViewModel(
     private val _state = MutableStateFlow(initialState())
     val state: StateFlow<UiState> = _state.asStateFlow()
 
-    private var runJob: Job? = null
-    private var approval: CompletableDeferred<Decision>? = null
+    /** One record per thread with a run in progress. A run goes on when the person leaves the chat. */
+    private class ThreadRun {
+        var job: Job? = null
+        @Volatile var approval: CompletableDeferred<Decision>? = null
+        @Volatile var pending: PendingApproval? = null
+        /** True while the last item is an assistant message still receiving deltas. */
+        @Volatile var streaming = false
+        /** The thread's live chat items; the open chat mirrors them, and reopening the thread starts from them. */
+        @Volatile var items: List<ChatItem> = emptyList()
+        /** Why the run ended badly, if it did. */
+        @Volatile var failure: String? = null
+    }
+    private val runs = java.util.concurrent.ConcurrentHashMap<String, ThreadRun>()
     private var setupJob: Job? = null
     private var doJob: Job? = null
     private var hostKeyAnswer: CompletableDeferred<Boolean>? = null
@@ -162,18 +174,18 @@ class AppViewModel(
     /** Transcript of the open thread, sent back to the model each turn (the loop adds the system prompt). */
     @Volatile private var history = listOf<Message>()
     @Volatile private var activeThread: String? = null
-    /** True while the last chat item is an assistant message still receiving deltas. */
-    @Volatile private var streaming = false
 
     private fun log(tag: String, message: String) { deps.log?.add(tag, message) }
     private fun logError(tag: String, message: String, e: Throwable) { deps.log?.error(tag, message, e) }
 
     private fun initialState(): UiState {
+        deps.threads.interruptRunning() // a run cannot have survived the process ending
         val settings = deps.settings.load().coerced()
         return UiState(
             settings = settings,
             apiKey = deps.secrets.get(Backend(settings.baseUrl).secretName).orEmpty(),
             threads = deps.threads.list(),
+            threadStatus = deps.threads.list().mapNotNull { m -> statusOf(m, null)?.let { m.id to it } }.toMap(),
             environments = deps.environments.list(),
             orphanDroplets = deps.orphans.list(),
             crash = deps.crashReport(),
@@ -228,32 +240,68 @@ class AppViewModel(
     }
 
     private fun open(meta: ThreadMeta) {
-        stop()
         activeThread = meta.id
         history = deps.threads.messages(meta.id)
-        streaming = false
+        val run = runs[meta.id]
+        val note = noteFor(meta)
+        deps.threads.markSeen(meta.id)
         val chat = ChatState(
             threadId = meta.id,
             title = meta.title,
             model = meta.model,
-            items = rebuildItems(history) { ids.incrementAndGet() },
+            // A run still going on keeps its live items (a half-streamed reply, a tool still running).
+            items = run?.items ?: rebuildItems(history) { ids.incrementAndGet() },
             notes = deps.threads.memory(meta.id).read(),
             workspace = meta.workspace,
             workspaceLabel = workspaceLabel(meta.workspace),
         )
-        _state.update { it.copy(screen = Screen.Chat, chat = chat, running = false, pendingApproval = null, error = null) }
+        _state.update { it.copy(screen = Screen.Chat, chat = chat, error = note) }
+        publish()
+    }
+
+    /** What to tell the person about how the thread's last run ended, shown once when they open it. */
+    private fun noteFor(meta: ThreadMeta): String? = when (meta.runState) {
+        RunState.Failed -> meta.lastError ?: "The last run failed."
+        RunState.Stopped -> "You stopped the last run."
+        RunState.Interrupted -> "The last run was interrupted when the app closed. Send a message to continue."
+        else -> null
+    }
+
+    private fun statusOf(meta: ThreadMeta, run: ThreadRun?): ThreadStatus? = when {
+        run?.pending != null -> ThreadStatus.NeedsApproval
+        run != null -> ThreadStatus.Running
+        meta.unread -> ThreadStatus.NewReply
+        meta.runState == RunState.Failed -> ThreadStatus.Failed
+        meta.runState == RunState.Stopped -> ThreadStatus.Stopped
+        meta.runState == RunState.Interrupted -> ThreadStatus.Interrupted
+        else -> null
+    }
+
+    /** Pushes run bookkeeping to the screens: the list's markers, and whether the open chat is running or waiting. */
+    private fun publish() {
+        val threads = deps.threads.list()
+        val open = activeThread?.let { runs[it] }
+        _state.update {
+            it.copy(
+                threads = threads,
+                threadStatus = threads.mapNotNull { m -> statusOf(m, runs[m.id])?.let { st -> m.id to st } }.toMap(),
+                running = open != null,
+                pendingApproval = open?.pending,
+            )
+        }
     }
 
     override fun closeChat() {
-        stop()
-        activeThread = null
-        _state.update { it.copy(screen = Screen.Threads, chat = null, running = false, pendingApproval = null, threads = deps.threads.list()) }
+        activeThread = null // the run, if any, carries on
+        _state.update { it.copy(screen = Screen.Threads, chat = null) }
+        publish()
     }
 
     override fun deleteThread(id: String) {
+        runs[id]?.job?.cancel()
         if (activeThread == id) closeChat()
         deps.threads.delete(id)
-        _state.update { it.copy(threads = deps.threads.list()) }
+        publish()
     }
 
     override fun renameThread(id: String, title: String) {
@@ -299,7 +347,7 @@ class AppViewModel(
         val updated = _state.value.settings.copy(alwaysAllow = on)
         deps.settings.save(updated)
         _state.update { it.copy(settings = updated) }
-        if (on) approval?.complete(Decision.Allow) // an approval already on screen would otherwise stay there
+        if (on) runs.values.forEach { it.approval?.complete(Decision.Allow) } // approvals already waiting, in any thread
     }
 
     override fun testConnection(settings: AppSettings, apiKey: String) {
@@ -652,8 +700,8 @@ class AppViewModel(
     override fun send(text: String) {
         val s = _state.value
         val chat = s.chat ?: return
-        if (text.isBlank() || s.running) return
         val id = chat.threadId
+        if (text.isBlank() || runs.containsKey(id)) return
         val settings = s.settings
         val firstMessage = history.none { it.role == "user" }
         val user = Message.user(text.trim())
@@ -664,25 +712,30 @@ class AppViewModel(
             deps.threads.setTitle(id, title)
             updateChat { it.copy(title = title) }
         }
-        _state.update {
-            it.copy(running = true, error = null)
-        }
+        _state.update { it.copy(error = null) }
         updateChat { it.copy(items = it.items + ChatItem.User(ids.incrementAndGet(), text.trim())) }
+        val run = ThreadRun().also { it.items = _state.value.chat!!.items }
+        runs[id] = run
+        deps.threads.setRun(id, RunState.Running)
+        publish()
 
         val memory = deps.threads.memory(id)
         val remote = chat.workspace != DEVICE_WORKSPACE
-        runJob = viewModelScope.launch(runDispatcher) {
+        run.job = viewModelScope.launch(runDispatcher) {
+            var cancelled = false
             try {
                 val workTools = try {
                     workTools(chat, id)
                 } catch (e: ToolException) {
-                    _state.update { it.copy(error = e.message?.removePrefix("error: ")?.replaceFirstChar { c -> c.uppercase() }) }
+                    val msg = e.message?.removePrefix("error: ")?.replaceFirstChar { c -> c.uppercase() }
+                    run.failure = msg
+                    if (activeThread == id) _state.update { it.copy(error = msg) }
                     return@launch
                 }
                 val loop = AgentLoop(
                     model = deps.modelFactory(settings, chat.model, s.apiKey.ifBlank { null }),
                     tools = ToolRegistry(workTools + memoryTools(memory)),
-                    permissions = PermissionPolicy(Approver { tool, args -> if (_state.value.settings.alwaysAllow) Decision.Allow else askUser(tool, args) }),
+                    permissions = PermissionPolicy(Approver { tool, args -> if (_state.value.settings.alwaysAllow) Decision.Allow else askUser(id, tool, args) }),
                     config = AgentConfig(
                         systemPrompt = DefaultPrompt.build("workspace", memory.read(), remote),
                         systemPromptProvider = { DefaultPrompt.build("workspace", memory.read(), remote) },
@@ -691,11 +744,19 @@ class AppViewModel(
                 )
                 loop.run(history) { onEvent(id, it) }
             } catch (e: CancellationException) {
+                cancelled = true
                 throw e
             } finally {
-                approval = null
-                streaming = false
-                _state.update { it.copy(running = false, pendingApproval = null) }
+                runs.remove(id)
+                val seen = activeThread == id // looking at it now, so a finished reply is not "new"
+                val result = when {
+                    cancelled -> RunState.Stopped
+                    run.failure != null -> RunState.Failed
+                    else -> RunState.Idle
+                }
+                // How it ended is kept even if they watched it end, so the list still says so after they leave.
+                deps.threads.setRun(id, result, error = if (result == RunState.Failed) run.failure else null, unread = !seen && result == RunState.Idle)
+                publish()
             }
         }
     }
@@ -718,65 +779,74 @@ class AppViewModel(
         if (workspace == DEVICE_WORKSPACE) "This phone"
         else deps.environments.list().firstOrNull { "$REMOTE_PREFIX${it.id}" == workspace }?.name ?: "Removed machine"
 
+    /** Stops the open thread's run. Runs in other threads are not touched. */
     override fun stop() {
-        runJob?.cancel()
-        runJob = null
+        activeThread?.let { runs[it]?.job?.cancel() }
     }
 
     override fun respond(allow: Boolean) {
-        approval?.complete(if (allow) Decision.Allow else Decision.Deny())
+        activeThread?.let { runs[it] }?.approval?.complete(if (allow) Decision.Allow else Decision.Deny())
     }
 
-    private suspend fun askUser(tool: Tool, args: Args): Decision {
+    private suspend fun askUser(threadId: String, tool: Tool, args: Args): Decision {
+        val run = runs[threadId] ?: return Decision.Deny("the run was stopped")
         val deferred = CompletableDeferred<Decision>()
-        approval = deferred
-        _state.update { it.copy(pendingApproval = PendingApproval(tool.name, describe(tool.name, args.toMap()))) }
+        run.approval = deferred
+        run.pending = PendingApproval(tool.name, describe(tool.name, args.toMap()))
+        publish()
         try {
             return deferred.await()
         } finally {
-            approval = null
-            _state.update { it.copy(pendingApproval = null) }
+            run.approval = null
+            run.pending = null
+            publish()
         }
     }
 
     private fun persist(threadId: String, message: Message) {
-        history = history + message
+        // The transcript in memory is the open thread's; a run in another thread only goes to its own file.
+        if (threadId == activeThread) history = history + message
         deps.threads.append(threadId, message)
     }
 
     private fun updateChat(f: (ChatState) -> ChatState) = _state.update { st -> st.copy(chat = st.chat?.let(f)) }
 
     private fun onEvent(threadId: String, e: AgentEvent) {
+        val run = runs[threadId] ?: ThreadRun() // already removed (deleted thread): events still must not touch another chat
+        /** Changes the thread's live items, and the open chat too if this is the thread being looked at. */
+        fun items(f: (List<ChatItem>) -> List<ChatItem>) {
+            run.items = f(run.items)
+            if (threadId == activeThread) updateChat { it.copy(items = run.items) }
+        }
         when (e) {
-            is AgentEvent.TextDelta -> updateChat { chat ->
-                val last = chat.items.lastOrNull()
-                if (last is ChatItem.Assistant && streaming) {
-                    chat.copy(items = chat.items.dropLast(1) + last.copy(text = last.text + e.text))
+            is AgentEvent.TextDelta -> items { list ->
+                val last = list.lastOrNull()
+                if (last is ChatItem.Assistant && run.streaming) {
+                    list.dropLast(1) + last.copy(text = last.text + e.text)
                 } else {
-                    streaming = true
-                    chat.copy(items = chat.items + ChatItem.Assistant(ids.incrementAndGet(), e.text))
+                    run.streaming = true
+                    list + ChatItem.Assistant(ids.incrementAndGet(), e.text)
                 }
             }
             is AgentEvent.MessageAdded -> {
                 persist(threadId, e.message)
-                if (e.message.role == "assistant") finalizeAssistant(e.message.content)
+                if (e.message.role == "assistant") finalizeAssistant(run, ::items, e.message.content)
             }
-            is AgentEvent.ToolStarted -> updateChat {
-                it.copy(items = it.items + ChatItem.ToolCall(ids.incrementAndGet(), e.name, summarizeArgs(e.args), ToolStatus.Running))
+            is AgentEvent.ToolStarted -> items {
+                it + ChatItem.ToolCall(ids.incrementAndGet(), e.name, summarizeArgs(e.args), ToolStatus.Running)
             }
             is AgentEvent.ToolFinished -> {
-                updateChat { chat ->
+                items { list ->
                     val status = toolStatusFor(e.result.output)
-                    val idx = chat.items.indexOfLast { it is ChatItem.ToolCall && it.name == e.name && it.status == ToolStatus.Running }
-                    val items = if (idx >= 0) {
-                        chat.items.toMutableList().also { list -> list[idx] = (list[idx] as ChatItem.ToolCall).copy(status = status, output = e.result.output) }
+                    val idx = list.indexOfLast { it is ChatItem.ToolCall && it.name == e.name && it.status == ToolStatus.Running }
+                    if (idx >= 0) {
+                        list.toMutableList().also { l -> l[idx] = (list[idx] as ChatItem.ToolCall).copy(status = status, output = e.result.output) }
                     } else {
                         // Rejected before it started (unknown tool, bad arguments): still show it.
-                        chat.items + ChatItem.ToolCall(ids.incrementAndGet(), e.name, "", status, e.result.output)
+                        list + ChatItem.ToolCall(ids.incrementAndGet(), e.name, "", status, e.result.output)
                     }
-                    chat.copy(items = items)
                 }
-                if (e.name == "remember" || e.name == "forget") {
+                if ((e.name == "remember" || e.name == "forget") && threadId == activeThread) {
                     val notes = deps.threads.memory(threadId).read()
                     updateChat { it.copy(notes = notes) }
                 }
@@ -789,24 +859,24 @@ class AppViewModel(
                     FinishReason.EMPTY_REPLY -> "The model returned an empty reply."
                     FinishReason.MODEL_ERROR -> e.error ?: "Request failed"
                 }
-                if (msg != null) _state.update { it.copy(error = msg) }
+                run.failure = msg
+                if (msg != null && threadId == activeThread) _state.update { it.copy(error = msg) }
             }
         }
     }
 
     /** The streamed bubble becomes the final message; replies that arrived without deltas are added whole. */
-    private fun finalizeAssistant(content: String) {
-        updateChat { chat ->
-            val last = chat.items.lastOrNull()
-            val items = when {
-                streaming && last is ChatItem.Assistant ->
-                    chat.items.dropLast(1) + (if (content.isBlank()) emptyList() else listOf(last.copy(text = content)))
-                content.isNotBlank() -> chat.items + ChatItem.Assistant(ids.incrementAndGet(), content)
-                else -> chat.items
+    private fun finalizeAssistant(run: ThreadRun, items: ((List<ChatItem>) -> List<ChatItem>) -> Unit, content: String) {
+        items { list ->
+            val last = list.lastOrNull()
+            when {
+                run.streaming && last is ChatItem.Assistant ->
+                    list.dropLast(1) + (if (content.isBlank()) emptyList() else listOf(last.copy(text = content)))
+                content.isNotBlank() -> list + ChatItem.Assistant(ids.incrementAndGet(), content)
+                else -> list
             }
-            chat.copy(items = items)
         }
-        streaming = false
+        run.streaming = false
     }
 
     private fun describe(tool: String, args: Map<String, Any>): String = when (tool) {

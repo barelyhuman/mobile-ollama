@@ -5,6 +5,9 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+fun betaSecret(name: String): String? =
+    (System.getenv(name) ?: providers.gradleProperty(name).orNull)?.takeIf { it.isNotBlank() }
+
 android {
     namespace = "com.barelyhuman.kamal"
     compileSdk = 35
@@ -26,11 +29,30 @@ android {
             keyAlias = "androiddebugkey"
             keyPassword = "android"
         }
+        // Pre-release (beta) key. Its secrets come from the environment or ~/.gradle/gradle.properties, never from the
+        // repo: KAMAL_BETA_STORE_FILE, KAMAL_BETA_STORE_PASSWORD, KAMAL_BETA_KEY_ALIAS, KAMAL_BETA_KEY_PASSWORD.
+        // Create the keystore with scripts/make-beta-keystore.sh.
+        create("beta") {
+            val storePath = betaSecret("KAMAL_BETA_STORE_FILE")
+            if (storePath != null) {
+                storeFile = file(storePath)
+                storePassword = betaSecret("KAMAL_BETA_STORE_PASSWORD")
+                keyAlias = betaSecret("KAMAL_BETA_KEY_ALIAS") ?: "kamal-beta"
+                keyPassword = betaSecret("KAMAL_BETA_KEY_PASSWORD") ?: storePassword
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+        }
+        // A release-like build for beta testers, signed with the beta key so updates install over each other.
+        create("beta") {
+            initWith(getByName("release"))
+            versionNameSuffix = "-beta"
+            matchingFallbacks += "release"
+            signingConfig = signingConfigs.getByName("beta")
         }
     }
 
@@ -72,7 +94,10 @@ val copyRunnerDist by tasks.registering(Copy::class) {
     into(layout.buildDirectory.dir("generated/runnerAssets"))
 }
 android.sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/runnerAssets"))
-tasks.configureEach { if (name.startsWith("merge") && name.endsWith("Assets")) dependsOn(copyRunnerDist) }
+// Release-like variants (beta) also run lint-vital, which reads the same asset folder.
+tasks.configureEach {
+    if ((name.startsWith("merge") && name.endsWith("Assets")) || name.contains("lintvital", ignoreCase = true)) dependsOn(copyRunnerDist)
+}
 
 dependencies {
     implementation(libs.androidx.core.ktx)
@@ -96,4 +121,16 @@ dependencies {
     testImplementation(platform(libs.compose.bom))
     testImplementation(libs.compose.ui.test.junit4)
     debugImplementation(libs.compose.ui.test.manifest)
+}
+
+// Fail early with a clear message instead of an opaque signing error, and never fall back to the debug key:
+// a beta signed with the wrong key could not be updated by the real one.
+tasks.configureEach {
+    if (name.endsWith("BetaBuild") || name == "assembleBeta" || name == "packageBeta" || name == "validateSigningBeta") {
+        doFirst {
+            check(betaSecret("KAMAL_BETA_STORE_FILE") != null && betaSecret("KAMAL_BETA_STORE_PASSWORD") != null) {
+                "Beta signing is not configured. Run scripts/make-beta-keystore.sh, then see docs/BETA.md."
+            }
+        }
+    }
 }

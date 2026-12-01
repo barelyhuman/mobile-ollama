@@ -1,6 +1,7 @@
 package com.barelyhuman.kamal.agent
 
 import com.barelyhuman.kamal.agent.thread.FileThreadStore
+import com.barelyhuman.kamal.agent.thread.RunState
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -129,5 +130,50 @@ class ThreadStoreTest {
         s.setTitle(t.id, "New name")
         assertEquals("New name", FileThreadStore(File(tmp.root, "threads")).meta(t.id)!!.title)
     }
-}
 
+    @Test fun `run state, unread and the last error are saved without reordering the list`() {
+        val s = store()
+        val a = s.create("m", "u", "A")
+        val b = s.create("m", "u", "B")
+        val before = s.meta(a.id)!!.updatedAt
+        s.setRun(a.id, RunState.Failed, error = "Request failed", unread = true)
+        val m = FileThreadStore(File(tmp.root, "threads")).meta(a.id)!! // reopened, so it was really written
+        assertEquals(RunState.Failed, m.runState)
+        assertEquals("Request failed", m.lastError)
+        assertTrue(m.unread)
+        assertEquals(before, m.updatedAt)
+        assertEquals(listOf(b.id, a.id), s.list().map { it.id })
+    }
+
+    @Test fun `seeing a thread clears the markers but not a live run`() {
+        val s = store()
+        val a = s.create("m", "u", "A")
+        s.setRun(a.id, RunState.Stopped, unread = true)
+        s.markSeen(a.id)
+        assertEquals(RunState.Idle, s.meta(a.id)!!.runState)
+        assertFalse(s.meta(a.id)!!.unread)
+        s.setRun(a.id, RunState.Running)
+        s.markSeen(a.id)
+        assertEquals(RunState.Running, s.meta(a.id)!!.runState)
+    }
+
+    @Test fun `a thread still marked running after a restart becomes interrupted`() {
+        val s = store()
+        val a = s.create("m", "u", "A")
+        val b = s.create("m", "u", "B")
+        s.setRun(a.id, RunState.Running)
+        s.setRun(b.id, RunState.Failed, error = "x")
+        s.interruptRunning()
+        assertEquals(RunState.Interrupted, s.meta(a.id)!!.runState)
+        assertEquals(RunState.Failed, s.meta(b.id)!!.runState)
+    }
+
+    @Test fun `threads saved before run state existed are idle and read`() {
+        val s = store()
+        val id = "old-thread"
+        File(tmp.root, "threads/$id").mkdirs()
+        File(tmp.root, "threads/$id/thread.json").writeText("""{"id":"$id","title":"Old","model":"m","baseUrl":"u","createdAt":1,"updatedAt":2}""")
+        assertEquals(RunState.Idle, s.meta(id)!!.runState)
+        assertFalse(s.meta(id)!!.unread)
+    }
+}
