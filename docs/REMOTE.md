@@ -38,7 +38,7 @@ is about $12/month, billed by DigitalOcean hourly.
 2. **Afterwards, HTTPS only.** SSH is not used again and the login is not stored. The app keeps the machine's
    URL, the token (encrypted in the Android Keystore) and the certificate fingerprint it read over SSH.
 3. **Per thread.** Starting a thread asks "This phone" or a machine. A thread on a machine gets the same file
-   tools plus `run_command`, working in its own folder there (`/var/lib/mobile-ollama-runner/workspaces/<thread id>`).
+   tools plus `run_command`, working in its own folder there (`/var/lib/kamal-runner/workspaces/<thread id>`).
    Memory (notes) and the transcript stay on the phone.
 
 ```
@@ -65,8 +65,8 @@ This is remote code execution on purpose, so:
 - **Secrets stay out of the way:** the token and keystore password reach the machine as uploaded files, never
   on a command line. Commands run with a scrubbed environment (nothing inherited but `PATH`), no stdin, a
   timeout, and the whole process tree is killed on timeout or when you press Stop.
-- **Blast radius:** the service runs as `mobile-runner`, not root, with `NoNewPrivileges`, `ProtectSystem=strict`,
-  `ProtectHome` and `PrivateTmp`; it can write only under `/var/lib/mobile-ollama-runner`.
+- **Blast radius:** the service runs as `kamal-runner`, not root, with `NoNewPrivileges`, `ProtectSystem=strict`,
+  `ProtectHome` and `PrivateTmp`; it can write only under `/var/lib/kamal-runner`.
 - **Your Ollama key never goes to the machine.**
 
 Known limits (see the backlog):
@@ -96,3 +96,10 @@ Known limits (see the backlog):
 **Not tested against real DigitalOcean.** The API shapes follow DigitalOcean's published OpenAPI spec and the
 whole flow is exercised with fakes, but nothing has created a real droplet. The first real run is the real test of
 cloud-init timing and host-key installation on their images.
+
+## Machines set up under the old name
+
+Before the rename the service was `mobile-ollama-runner` (user `mobile-runner`). Running setup again on such a machine
+retires the old service, moves `/var/lib/mobile-ollama-runner` to `/var/lib/kamal-runner` (threads keep their files) and
+installs `kamal-runner`. Not tested on a real machine yet; the unit test checks the script's order only. A machine
+you do not re-run setup on keeps working as long as the old runner is up, since the app only needs its URL and token.

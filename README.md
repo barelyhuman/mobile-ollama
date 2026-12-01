@@ -1,4 +1,6 @@
-# Mobile Ollama
+# Kamal
+
+Kamal (कमल) is Hindi for lotus. Formerly "Mobile Ollama".
 
 Android chat client for Ollama servers: Ollama Cloud now, self-hosted remote servers and
 on-demand rented GPUs later.

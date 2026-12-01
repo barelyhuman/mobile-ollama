@@ -13,7 +13,7 @@ java {
 }
 
 application {
-    mainClass.set("com.barelyhuman.mobileollama.agent.eval.EvalMainKt")
+    mainClass.set("com.barelyhuman.kamal.agent.eval.EvalMainKt")
     applicationName = "evals"
 }
 

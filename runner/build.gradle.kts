@@ -13,7 +13,7 @@ java {
 }
 
 application {
-    mainClass.set("com.barelyhuman.mobileollama.runner.RunnerMainKt")
+    mainClass.set("com.barelyhuman.kamal.runner.RunnerMainKt")
 }
 
 dependencies {

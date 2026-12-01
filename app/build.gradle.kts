@@ -6,11 +6,11 @@ plugins {
 }
 
 android {
-    namespace = "com.barelyhuman.mobileollama"
+    namespace = "com.barelyhuman.kamal"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.barelyhuman.mobileollama"
+        applicationId = "com.barelyhuman.kamal"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
