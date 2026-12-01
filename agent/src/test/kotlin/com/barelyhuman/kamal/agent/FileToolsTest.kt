@@ -125,6 +125,36 @@ class FileToolsTest {
         assertTrue(r.output, r.output.startsWith("no matches: no files were searched"))
     }
 
+    @Test fun `edit_file matches a multi-line LF old_string in a CRLF file and keeps CRLF`() = runTest {
+        file("c.ini", "[a]\r\nx = 1\r\n[b]\r\nx = 1\r\n")
+        // What the model sees has no \r at all.
+        assertTrue(run("read_file", "path" to "c.ini").output.none { it == '\r' })
+        val r = run("edit_file", "path" to "c.ini", "old_string" to "[b]\nx = 1", "new_string" to "[b]\nx = 2\ny = 3")
+        assertFalse(r.output, r.isError)
+        assertTrue(r.output, r.output.contains("CRLF") && r.output.none { it == '\r' })
+        assertEquals("[a]\r\nx = 1\r\n[b]\r\nx = 2\r\ny = 3\r\n", File(ws.root, "c.ini").readText())
+    }
+
+    @Test fun `edit_file strips a pasted read_file line-number gutter`() = runTest {
+        file("m.py", "def f():\n    return 1\n\n\ndef g():\n    return 1\n")
+        val shown = run("read_file", "path" to "m.py").output.lines()
+        val old = shown.subList(4, 6).joinToString("\n")
+        assertEquals("     5\tdef g():\n     6\t    return 1", old)
+        val r = run("edit_file", "path" to "m.py", "old_string" to old, "new_string" to old.replace("return 1", "return 2"))
+        assertFalse(r.output, r.isError)
+        assertTrue(r.output, r.output.contains("line numbers"))
+        assertEquals("def f():\n    return 1\n\n\ndef g():\n    return 2\n", File(ws.root, "m.py").readText())
+    }
+
+    @Test fun `edit_file leaves digit-tab text alone when it really is in the file`() = runTest {
+        file("t.tsv", "1\tone\n2\ttwo\n")
+        run("read_file", "path" to "t.tsv")
+        run("edit_file", "path" to "t.tsv", "old_string" to "2\ttwo", "new_string" to "2\tdeux")
+        assertEquals("1\tone\n2\tdeux\n", File(ws.root, "t.tsv").readText())
+        // Gutter-like text that is not in the file, even stripped, is still "not found".
+        assertTrue(run("edit_file", "path" to "t.tsv", "old_string" to "     9\tnine", "new_string" to "x").output.contains("not found"))
+    }
+
     @Test fun `ambiguous edit error shows each match with its context`() = runTest {
         file("n.py", "class A:\n    def name(self):\n        return 1\n\n\nclass B:\n    def name(self):\n        return 1\n")
         run("read_file", "path" to "n.py")

@@ -6,7 +6,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Tuning scenarios added by the harness loop whose check must not pass on an untouched workspace. */
-private val harnessLoopProbeNames = listOf<String>()
+private val harnessLoopProbeNames = listOf(
+    "edit-crlf-file", "edit-with-pasted-line-numbers", "ambiguous-delete-asks-first",
+)
 
 class ScenariosTest {
     @Test fun `every builtin scenario passes with its script`() = runTest {

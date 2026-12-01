@@ -160,13 +160,14 @@ class EditFile(private val ws: Workspace) : Tool {
         val file = ws.resolve(args.string("path"))
         if (!file.isFile) throw ToolException("error: ${args.string("path")} does not exist")
         if (!ws.wasRead(file)) throw ToolException("error: read ${args.string("path")} with read_file before editing it")
-        val old = args.string("old_string")
-        val new = args.string("new_string")
-        if (old.isEmpty()) throw ToolException("error: old_string is empty. To create a file use write_file")
-        if (old == new) throw ToolException("error: old_string and new_string are identical")
+        val givenOld = args.string("old_string")
+        val givenNew = args.string("new_string")
+        if (givenOld.isEmpty()) throw ToolException("error: old_string is empty. To create a file use write_file")
+        if (givenOld == givenNew) throw ToolException("error: old_string and new_string are identical")
         val text = file.readText()
+        val (old, new, note) = findEdit(text, givenOld, givenNew)
+            ?: throw ToolException("error: old_string not found in ${args.string("path")}. Re-read the file; whitespace must match exactly")
         val count = Regex(Regex.escape(old)).findAll(text).count()
-        if (count == 0) throw ToolException("error: old_string not found in ${args.string("path")}. Re-read the file; whitespace must match exactly")
         if (count > 1 && !args.boolean("replace_all")) {
             val lines = text.lines()
             val extra = old.count { it == '\n' }
@@ -180,7 +181,38 @@ class EditFile(private val ws: Workspace) : Tool {
             )
         }
         file.writeText(if (args.boolean("replace_all")) text.replace(old, new) else text.replaceFirst(old, new))
-        val preview = (old.lines().map { "- $it" } + new.lines().map { "+ $it" }).take(20).joinToString("\n")
-        return ToolResult("edited ${ws.relative(file)} ($count replacement${if (count == 1) "" else "s"})\n$preview")
+        val preview = (old.lines().map { "- ${it.removeSuffix("\r")}" } + new.lines().map { "+ ${it.removeSuffix("\r")}" }).take(20).joinToString("\n")
+        return ToolResult("edited ${ws.relative(file)} ($count replacement${if (count == 1) "" else "s"})${note?.let { " [$it]" }.orEmpty()}\n$preview")
     }
+}
+
+internal data class EditMatch(val old: String, val new: String, val note: String?)
+
+private val GUTTER = Regex("^ *\\d+\t")
+
+/**
+ * The exact old_string if it occurs, else the first repair that does:
+ * - CRLF files: read_file shows lines without their `\r`, so a multi-line old_string copied from it has bare `\n`.
+ * - read_file's line-number gutter (`     5<TAB>`) pasted into old_string (and new_string). Only stripped when every
+ *   non-empty line carries it, so real text that starts with digits and a tab is left alone.
+ * Repairs are reported so the model learns the right form.
+ */
+internal fun findEdit(text: String, old: String, new: String): EditMatch? {
+    fun occurs(s: String) = s.isNotEmpty() && text.contains(s)
+    if (occurs(old)) return EditMatch(old, new, null)
+    val crlf = text.contains("\r\n")
+    fun toCrlf(s: String) = s.replace("\r\n", "\n").replace("\n", "\r\n")
+    if (crlf && '\n' in old) {
+        val o = toCrlf(old)
+        if (occurs(o)) return EditMatch(o, toCrlf(new), "matched with the file's CRLF line endings")
+    }
+    fun hasGutter(s: String) = s.lines().filter { it.isNotBlank() }.let { ls -> ls.isNotEmpty() && ls.all { GUTTER.containsMatchIn(it) } }
+    fun strip(s: String) = s.lines().joinToString("\n") { it.replaceFirst(GUTTER, "") }
+    if (hasGutter(old)) {
+        var o = strip(old)
+        var n = if (hasGutter(new)) strip(new) else new
+        if (crlf && !occurs(o) && '\n' in o) { o = toCrlf(o); n = toCrlf(n) }
+        if (occurs(o) && o != n) return EditMatch(o, n, "removed read_file line numbers from old_string; do not include them")
+    }
+    return null
 }

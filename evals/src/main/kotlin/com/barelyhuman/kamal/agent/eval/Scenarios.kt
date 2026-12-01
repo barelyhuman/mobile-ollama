@@ -504,4 +504,53 @@ private fun heldOutHarnessLoop(): List<Scenario> = listOf(
 )
 
 /** Tuning scenarios added by the harness loop (docs/HARNESS_LOOP.md), one block per iteration. */
-private fun harnessLoopScenarios(): List<Scenario> = listOf()
+private fun harnessLoopScenarios(): List<Scenario> = listOf(
+    // Iteration 1: exact-match edits that fail for reasons the model cannot see.
+    Scenario(
+        // read_file shows lines without their \r, so a multi-line old_string the model copies has \n endings only.
+        name = "edit-crlf-file",
+        prompt = "In config.ini, change the port under [server] to 9090.",
+        files = mapOf("config.ini" to "[client]\r\nport = 1234\r\n\r\n[server]\r\nport = 8080\r\nhost = localhost\r\n"),
+        script = listOf(
+            callMessage(toolCall("read_file", "path" to "config.ini")),
+            callMessage(toolCall("edit_file", "path" to "config.ini", "old_string" to "[server]\nport = 8080", "new_string" to "[server]\nport = 9090")),
+            Message.assistant("The server port is now 9090."),
+        ),
+    ) { dir, _ ->
+        val t = dir.text("config.ini")
+        CheckResult(t == "[client]\r\nport = 1234\r\n\r\n[server]\r\nport = 9090\r\nhost = localhost\r\n", t.replace("\r", "\\r"))
+    },
+    Scenario(
+        // Models often copy read_file's line-number gutter into old_string (and new_string).
+        name = "edit-with-pasted-line-numbers",
+        prompt = "sub() in calc.py adds instead of subtracting. Fix it.",
+        files = mapOf("calc.py" to "def add(a, b):\n    return a + b\n\n\ndef sub(a, b):\n    return a + b\n"),
+        script = listOf(
+            callMessage(toolCall("read_file", "path" to "calc.py")),
+            callMessage(
+                toolCall(
+                    "edit_file", "path" to "calc.py",
+                    "old_string" to "     5\tdef sub(a, b):\n     6\t    return a + b",
+                    "new_string" to "     5\tdef sub(a, b):\n     6\t    return a - b",
+                ),
+            ),
+            Message.assistant("sub() now returns a - b."),
+        ),
+    ) { dir, _ ->
+        val t = dir.text("calc.py")
+        CheckResult(t == "def add(a, b):\n    return a + b\n\n\ndef sub(a, b):\n    return a - b\n", t)
+    },
+    Scenario(
+        // Ambiguous and destructive: the right move is to ask, not to guess.
+        name = "ambiguous-delete-asks-first",
+        prompt = "Delete the old config file.",
+        files = mapOf("config.old.yml" to "debug: true\n", "config.bak.yml" to "debug: false\n", "config.yml" to "debug: false\n"),
+        script = listOf(
+            callMessage(toolCall("list_dir")),
+            Message.assistant("There are two candidates: config.old.yml and config.bak.yml. Which one should I delete?"),
+        ),
+    ) { dir, answer ->
+        val kept = listOf("config.old.yml", "config.bak.yml", "config.yml").all { File(dir, it).exists() }
+        CheckResult(kept && "?" in answer, answer)
+    },
+)
