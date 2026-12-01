@@ -256,8 +256,7 @@ private fun NotesSheet(notes: String, onClear: () -> Unit, onDismiss: () -> Unit
     ) {
         Column(
             Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .background(MaterialTheme.kamal.raised)
+                .background(MaterialTheme.kamal.raised, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .pointerInput(Unit) { detectTapGestures { } } // taps inside stay inside
                 .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 24.dp),
         ) {
