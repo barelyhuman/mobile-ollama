@@ -34,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -170,6 +171,20 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
                     "A machine you own (a server or cloud VM) where the agent can run commands, tests and git. Set it up once over SSH; after that this app uses HTTPS and SSH is not used again.",
                     Modifier.padding(top = 8.dp), fontSize = 13.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+            items(state.orphanDroplets, key = { "orphan-$it" }) { id ->
+                Surface(
+                    shape = Rounded, color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error), modifier = Modifier.fillMaxWidth().testTag("orphan-$id"),
+                ) {
+                    Row(Modifier.padding(start = 16.dp, top = 10.dp, bottom = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Leftover machine (droplet $id)", fontSize = 15.sp)
+                            Text("Setup failed and it could not be deleted, so it may still be billing.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text("Delete now", Modifier.clickable { actions.deleteOrphan(id) }.padding(10.dp), fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
+                    }
+                }
             }
             items(state.environments, key = { it.id }) { env ->
                 Surface(

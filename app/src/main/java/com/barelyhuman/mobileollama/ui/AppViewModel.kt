@@ -54,6 +54,9 @@ import com.barelyhuman.mobileollama.bootstrap.SshException
 import com.barelyhuman.mobileollama.data.AppLog
 import com.barelyhuman.mobileollama.data.Backend
 import com.barelyhuman.mobileollama.data.PrefsRemoteEnvironmentStore
+import com.barelyhuman.mobileollama.data.InMemoryOrphanDropletStore
+import com.barelyhuman.mobileollama.data.OrphanDropletStore
+import com.barelyhuman.mobileollama.data.PrefsOrphanDropletStore
 import com.barelyhuman.mobileollama.data.RemoteEnvironment
 import com.barelyhuman.mobileollama.data.RemoteEnvironmentStore
 import com.barelyhuman.mobileollama.data.KeystoreSecretStore
@@ -93,7 +96,9 @@ class AppDeps(
     /** The DigitalOcean API for an account token. */
     val digitalOcean: (token: String) -> DigitalOceanApi,
     /** Creates a machine and turns it into a workspace. */
-    val dropletSetup: (api: DigitalOceanApi, dist: ByteArray) -> DropletSetup,
+    val dropletSetup: (api: DigitalOceanApi, dist: ByteArray, onUndeleted: (Long) -> Unit) -> DropletSetup,
+    /** Machines that could not be deleted and may still be billing. */
+    val orphans: OrphanDropletStore = InMemoryOrphanDropletStore(),
     /** Why the app crashed last time, if it did. */
     val crashReport: () -> String? = { null },
     val clearCrashReport: () -> Unit = {},
@@ -118,7 +123,8 @@ class AppDeps(
             sshConnect = { target, auth, check -> SshShell.connect(target, auth, check) },
             remoteToolbox = { env, token, workspaceId -> RemoteToolbox(env.url, token, workspaceId, env.certSha256.ifBlank { null }) },
             digitalOcean = { token -> DigitalOceanClient(token) },
-            dropletSetup = { api, dist -> DropletSetup(api, dist, connect = { target, auth, check -> SshShell.connect(target, auth, check) }) },
+            dropletSetup = { api, dist, onUndeleted -> DropletSetup(api, dist, connect = { target, auth, check -> SshShell.connect(target, auth, check) }, onUndeleted = onUndeleted) },
+            orphans = PrefsOrphanDropletStore(context),
             crashReport = crashes::pending,
             clearCrashReport = crashes::clear,
             log = log,
@@ -169,6 +175,7 @@ class AppViewModel(
             apiKey = deps.secrets.get(Backend(settings.baseUrl).secretName).orEmpty(),
             threads = deps.threads.list(),
             environments = deps.environments.list(),
+            orphanDroplets = deps.orphans.list(),
             crash = deps.crashReport(),
         ).also { st ->
             log("app", "started; ${st.environments.size} machine(s), ${st.threads.size} thread(s)")
@@ -530,7 +537,11 @@ class AppViewModel(
             try {
                 val dist = deps.runnerDist()
                 log("do", "runner program loaded (${dist.size} bytes)")
-                val setup = deps.dropletSetup(deps.digitalOcean(token), dist)
+                val setup = deps.dropletSetup(deps.digitalOcean(token), dist) { id ->
+                    deps.orphans.add(id)
+                    log("do", "droplet $id could not be deleted; remembered so it can be retried")
+                    _state.update { it.copy(orphanDroplets = deps.orphans.list()) }
+                }
                 val result = setup.create(DropletSpec(dropletName(machineName), region, size)) { line ->
                     log("do", line)
                     _state.update { it.copy(digitalOcean = it.digitalOcean.copy(log = it.digitalOcean.log + line)) }
@@ -563,6 +574,28 @@ class AppViewModel(
                 logError("do", "creating the machine failed", e)
                 // Not just Exception: an Error here would otherwise kill the app and look like a glitch with nothing to report.
                 _state.update { it.copy(digitalOcean = it.digitalOcean.copy(creating = false, failed = true, error = describe(e, "Setup failed."))) }
+            }
+        }
+    }
+
+    override fun deleteOrphan(id: Long) {
+        val token = deps.secrets.get(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET)
+        if (token == null) {
+            _state.update { it.copy(environmentMessage = "Add your DigitalOcean token (Create a DigitalOcean machine, then Connect) to delete droplet $id, or delete it in the DigitalOcean dashboard.") }
+            return
+        }
+        log("do", "deleting leftover droplet $id")
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                deps.digitalOcean(token).deleteDroplet(id)
+                deps.orphans.remove(id)
+                log("do", "leftover droplet $id deleted")
+                _state.update { it.copy(orphanDroplets = deps.orphans.list(), environmentMessage = "Droplet $id was deleted. It will not be billed any more.") }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logError("do", "deleting leftover droplet $id failed", e)
+                _state.update { it.copy(environmentMessage = "Droplet $id was not deleted: ${e.message}. Try again, or delete it in the DigitalOcean dashboard.") }
             }
         }
     }

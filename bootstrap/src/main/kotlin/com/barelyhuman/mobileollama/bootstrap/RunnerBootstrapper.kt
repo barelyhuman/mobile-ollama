@@ -27,8 +27,13 @@ class RunnerBootstrapper(
     private val dist: ByteArray,
     private val install: RunnerInstall = RunnerInstall(),
     private val random: SecureRandom = SecureRandom(),
+    /** Pause before re-opening a lost connection; the phone's network may be switching. */
+    private val pause: (Long) -> Unit = { Thread.sleep(it) },
 ) {
+    private var report: (String) -> Unit = {}
+
     fun run(shell: RemoteShell, sshHost: String, progress: (String) -> Unit = {}): BootstrapResult {
+        report = progress
         val publicHost = install.publicHost ?: sshHost
         require(HOST.matches(publicHost)) { "that does not look like a host name or IP address" }
         require(install.port in 1024..65535) { "port must be between 1024 and 65535" }
@@ -50,14 +55,16 @@ class RunnerBootstrapper(
         step(shell, "create the runner user", CREATE_USER, root)
 
         progress("Uploading the runner")
-        shell.upload(dist, "/tmp/mobile-ollama-runner.tar.gz", "0644")
+        resilient(shell, "upload the runner") { shell.upload(dist, "/tmp/mobile-ollama-runner.tar.gz", "0644") }
         step(shell, "unpack the runner", UNPACK, root)
 
         progress("Creating the access token and certificate")
         val token = randomHex(32)
         val keystorePassword = randomHex(24)
-        shell.upload("RUNNER_TOKEN=$token\nRUNNER_TLS_PASSWORD=$keystorePassword\n".toByteArray(), ENV_UPLOAD, "0600")
-        shell.upload(unitFile().toByteArray(), UNIT_UPLOAD, "0644")
+        resilient(shell, "upload the settings") {
+            shell.upload("RUNNER_TOKEN=$token\nRUNNER_TLS_PASSWORD=$keystorePassword\n".toByteArray(), ENV_UPLOAD, "0600")
+            shell.upload(unitFile().toByteArray(), UNIT_UPLOAD, "0644")
+        }
         val certOutput = step(shell, "create the certificate", certScript(publicHost), root)
         val fingerprint = parse(certOutput)["fingerprint"]?.let(PinnedTls::normalize)
             ?.takeIf { Regex("[0-9a-f]{64}").matches(it) }
@@ -74,12 +81,30 @@ class RunnerBootstrapper(
     }
 
     private fun step(shell: RemoteShell, what: String, script: String, root: Boolean = false, timeout: Int = 300): String {
-        val result = shell.exec("set -eu\n$script", root, timeout)
+        val result = resilient(shell, what) { shell.exec("set -eu\n$script", root, timeout) }
         if (!result.ok) {
             val tail = result.output.trim().lines().takeLast(12).joinToString("\n")
             throw BootstrapException("Could not $what (exit ${result.exitCode}).\n$tail".trim())
         }
         return result.output
+    }
+
+    /**
+     * Every step can safely run twice, so when the connection drops mid-step (phone network change, a router
+     * forgetting a quiet connection) we reconnect and run it again instead of abandoning a half-set-up machine.
+     */
+    private fun <T> resilient(shell: RemoteShell, what: String, block: () -> T): T {
+        var lost = 0
+        while (true) {
+            try {
+                return block()
+            } catch (e: SshLostException) {
+                if (++lost > MAX_RECONNECTS) throw BootstrapException("Lost the connection while trying to $what, and could not get it back (${e.message}).")
+                report("Connection lost during \"$what\" (${e.message}); reconnecting (attempt $lost of $MAX_RECONNECTS)")
+                pause(3_000L * lost)
+                try { shell.reconnect() } catch (r: SshException) { report("Could not reconnect yet: ${r.message}") }
+            }
+        }
     }
 
     private fun parse(output: String): Map<String, String> =
@@ -149,6 +174,8 @@ class RunnerBootstrapper(
     """.trimIndent() + "\n"
 
     companion object {
+        private const val MAX_RECONNECTS = 3
+
         private const val ENV_UPLOAD = "/tmp/mobile-ollama-runner.env"
         private const val UNIT_UPLOAD = "/tmp/mobile-ollama-runner.service"
         private val HOST = Regex("[A-Za-z0-9.:-]{1,253}")
@@ -168,6 +195,8 @@ class RunnerBootstrapper(
         // so wait for the lock, let apt retry downloads, and retry the whole install a few times.
         private val INSTALL_PACKAGES = """
             export DEBIAN_FRONTEND=noninteractive
+            # A dropped connection can leave a half-finished install behind; finish it before starting over.
+            dpkg --configure -a >/dev/null 2>&1 || true
             APT="apt-get -o Acquire::Retries=5 -o DPkg::Lock::Timeout=300 -qq"
             for attempt in 1 2 3; do
               if ${'$'}APT update && ${'$'}APT install -y --fix-missing openjdk-17-jre-headless git python3 python3-pip python3-venv build-essential curl ca-certificates openssl ripgrep jq unzip; then
