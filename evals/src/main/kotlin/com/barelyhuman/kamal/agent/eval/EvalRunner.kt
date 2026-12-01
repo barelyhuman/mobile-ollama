@@ -46,6 +46,10 @@ object EvalRunner {
         var server: RunnerServer? = null
         try {
             for ((path, content) in scenario.files) File(dir, path).apply { parentFile.mkdirs(); writeText(content) }
+            scenario.setup?.let { cmd ->
+                val (code, out) = dir.sh(cmd)
+                check(code == 0) { "${scenario.name}: setup failed (exit $code): $out" }
+            }
             val memory = InMemoryMemory(scenario.initialMemory)
             val workTools: List<Tool> = if (scenario.shell) {
                 // Real remote path: the tools run in a runner process and the agent calls them over HTTP.

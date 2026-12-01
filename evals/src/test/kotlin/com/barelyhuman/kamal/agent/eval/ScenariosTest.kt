@@ -5,12 +5,25 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/** Tuning scenarios added by the harness loop whose check must not pass on an untouched workspace. */
+private val harnessLoopProbeNames = listOf<String>()
+
 class ScenariosTest {
     @Test fun `every builtin scenario passes with its script`() = runTest {
         for (s in builtinScenarios) {
             val r = EvalRunner.run(s, ScriptedModel(s.script), "scripted")
             assertTrue("${s.name}: ${r.detail}", r.passed)
             assertEquals(s.name, "COMPLETED", r.finishReason)
+        }
+    }
+
+    @Test fun `harness-loop scenarios fail when the agent does nothing`() = runTest {
+        // A check that passes on the untouched fixture measures nothing.
+        val names = listOf("find-bug-from-symptom", "git-feature-branch", "move-function-between-modules") + harnessLoopProbeNames
+        for (name in names) {
+            val s = builtinScenarios.first { it.name == name }
+            val r = EvalRunner.run(s, ScriptedModel(listOf(com.barelyhuman.kamal.agent.Message.assistant("Done."))), "scripted")
+            assertTrue("$name passed without doing anything", !r.passed)
         }
     }
 
