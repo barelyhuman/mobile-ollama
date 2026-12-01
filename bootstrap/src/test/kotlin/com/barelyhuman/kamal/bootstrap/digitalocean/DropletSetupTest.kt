@@ -84,6 +84,8 @@ class DropletSetupTest {
     private val targets = mutableListOf<SshTarget>()
     private var lastAuth: SshAuth? = null
 
+    private val undeleted = mutableListOf<Long>()
+
     private fun setup(install: RunnerInstall = RunnerInstall(), timeouts: SetupTimeouts = SetupTimeouts()): DropletSetup {
         val keys = ArrayDeque(listOf(login, host))
         return DropletSetup(
@@ -99,6 +101,7 @@ class DropletSetupTest {
             newKey = { keys.removeFirst() },
             sleep = { clock += it; napped += it; yield() }, // a real sleep suspends, which is what lets cancellation get in
             now = { clock },
+            onUndeleted = { undeleted += it },
         )
     }
 
@@ -272,5 +275,26 @@ class DropletSetupTest {
         val text = progress.joinToString("\n")
         assertFalse(text.contains("PRIVATE KEY"))
         assertFalse(text.contains(login.publicKeyLine().substringAfter(' ')))
+    }
+
+    @Test fun `a delete that fails once is retried and the machine does not stay`() {
+        api.neverActive = true
+        var failures = 1
+        val flaky = object : DigitalOceanApi by api {
+            override suspend fun deleteDroplet(id: Long) { if (failures-- > 0) throw DigitalOceanException("timeout", 0) else api.deleteDroplet(id) }
+        }
+        val s = DropletSetup(flaky, "d".toByteArray(), connect = { _, _, _ -> machine }, timeouts = SetupTimeouts(startMs = 1_000, pollMs = 500), newKey = { login }, sleep = { clock += it; yield() }, now = { clock }, onUndeleted = { undeleted += it })
+        try { run(s); fail("expected failure") } catch (e: DropletSetupException) { assertTrue(e.message!!.contains("deleted again")) }
+        assertEquals(listOf(42L), api.deleted)
+        assertTrue(undeleted.isEmpty())
+    }
+
+    @Test fun `a machine that can never be deleted is reported so the app can keep trying`() {
+        api.neverActive = true
+        api.deleteError = DigitalOceanException("network down", 0)
+        val e = failure(setup(timeouts = SetupTimeouts(startMs = 1_000, pollMs = 500)))
+        assertEquals(listOf(42L), undeleted)
+        assertTrue(e.message!!, e.message!!.contains("network down") && e.message!!.contains("droplet 42"))
+        assertEquals(4, api.deleted.size)
     }
 }

@@ -87,6 +87,8 @@ data class UiState(
     val settingsMessage: String? = null,
     /** Result of testing or removing a remote machine. */
     val environmentMessage: String? = null,
+    /** Droplets the app could not delete; they may still be billing. */
+    val orphanDroplets: List<Long> = emptyList(),
     val setup: SetupState = SetupState(),
     val digitalOcean: DigitalOceanState = DigitalOceanState(),
     /** Why the app crashed last time, if it did, so it can be shown and copied. */

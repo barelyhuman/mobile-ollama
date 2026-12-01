@@ -76,6 +76,7 @@ class AppViewModelTest {
         appLog = AppLog(File(tmp.root, "logs/app.log"), knownSecrets = { listOfNotNull(secrets.get(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET)) })
     }
     private val environments = InMemoryRemoteEnvironmentStore()
+    private val orphans = com.barelyhuman.kamal.data.InMemoryOrphanDropletStore()
     private var connectHook: (SshTarget, SshAuth, HostKeyCheck) -> RemoteShell = { _, _, _ -> throw SshException("no machine") }
     private var toolboxHook: (RemoteEnvironment, String, String) -> RemoteToolbox = { env, token, ws -> RemoteToolbox(env.url, token, ws, env.certSha256.ifBlank { null }) }
     private var runner: RunnerServer? = null
@@ -108,10 +109,11 @@ class AppViewModelTest {
             sshConnect = { t, a, c -> connectHook(t, a, c) },
             remoteToolbox = { env, token, ws -> toolboxHook(env, token, ws) },
             log = appLog,
+            orphans = orphans,
             crashReport = { crashText },
             clearCrashReport = { crashText = null },
             digitalOcean = { token -> digitalOcean.also { it.tokens += token } },
-            dropletSetup = { api, dist ->
+            dropletSetup = { api, dist, onUndeleted ->
                 val keys = ArrayDeque(listOf(doLogin, doHost))
                 DropletSetup(
                     api, dist,
@@ -122,6 +124,7 @@ class AppViewModelTest {
                     newKey = { keys.removeFirst() },
                     sleep = { virtualClock += it; if (slowSleep) kotlinx.coroutines.delay(30_000) else yield() },
                     now = { virtualClock },
+                    onUndeleted = onUndeleted, deleteBackoffMs = 0,
                 )
             },
         )
@@ -765,6 +768,24 @@ class AppViewModelTest {
         assertNull(vm.state.value.digitalOcean.error)
         assertTrue(vm.state.value.digitalOcean.log.isEmpty())
         assertTrue("and the options are still there", vm.state.value.digitalOcean.connected)
+    }
+
+    @Test fun `a droplet that could not be deleted is remembered and can be deleted later`() = runTest {
+        val vm = newVm()
+        readyToCreate(vm, FakeMachine(null).apply { probe = "os=Alpine\nuid=1000\nuser=setup\napt=0\nsystemd=0\nsudo=1\n" })
+        awaitUntil("connected") { vm.state.value.digitalOcean.connected }
+        digitalOcean.deleteError = java.io.IOException("network down")
+        vm.createDigitalOceanMachine("box", "nyc3", "s-1vcpu-2gb")
+        awaitUntil("failed") { vm.state.value.digitalOcean.failed }
+        assertEquals(listOf(77L), orphans.list())
+        assertEquals(listOf(77L), vm.state.value.orphanDroplets)
+        assertTrue(vm.state.value.digitalOcean.error!!.contains("droplet 77"))
+        // a restart still knows about it
+        assertEquals(listOf(77L), newVm().state.value.orphanDroplets)
+        digitalOcean.deleteError = null
+        vm.deleteOrphan(77)
+        awaitUntil("orphan gone") { vm.state.value.orphanDroplets.isEmpty() }
+        assertTrue(orphans.list().isEmpty())
     }
 
     @Test fun `an unexpected error is reported on screen instead of crashing the app`() = runTest {

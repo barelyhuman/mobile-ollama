@@ -47,4 +47,5 @@ interface AppActions {
     fun clearLog() {}
     /** Destroys the machine at its provider (stopping the charges) and removes it from the app. */
     fun deleteMachine(id: String) {}
+    fun deleteOrphan(id: Long) {}
 }

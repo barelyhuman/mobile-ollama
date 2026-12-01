@@ -30,7 +30,10 @@ fun interface HostKeyCheck {
     fun trust(host: String, key: HostKey): Boolean
 }
 
-class SshException(message: String, cause: Throwable? = null) : Exception(message, cause)
+open class SshException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+/** The connection broke while a step was running (not that the step failed). Reconnecting and repeating the step can help. */
+class SshLostException(message: String, cause: Throwable? = null) : SshException(message, cause)
 
 data class ExecResult(val exitCode: Int, val output: String) {
     val ok: Boolean get() = exitCode == 0
@@ -41,14 +44,30 @@ interface RemoteShell : AutoCloseable {
     /** Runs [script] with bash (as root through sudo when [root]) and returns exit code and combined output. */
     fun exec(script: String, root: Boolean = false, timeoutSeconds: Int = 600): ExecResult
 
+    /** Opens a new connection after the old one was lost. Not every shell can. */
+    fun reconnect() { throw SshException("this connection cannot be re-opened") }
+
     /** Writes a file as the SSH user. Secrets go through here, never through a command line. */
     fun upload(content: ByteArray, remotePath: String, mode: String = "0644")
 }
 
-/** SSH through ConnectBot's sshlib (built for Android). Used only during setup. */
-class SshShell private constructor(private val connection: Connection) : RemoteShell {
+/**
+ * SSH through ConnectBot's sshlib (built for Android). Used only during setup.
+ *
+ * Long steps (installing packages can be silent for minutes) send a keepalive every [keepAliveSeconds], because home
+ * routers and phone networks drop connections that stay quiet, and a dropped connection is reported as
+ * [SshLostException] instead of as a result, so the caller can reconnect and try again.
+ */
+class SshShell private constructor(
+    private var connection: Connection,
+    private val target: SshTarget,
+    private val auth: SshAuth,
+    private val hostKeyCheck: HostKeyCheck,
+    private val timeoutMs: Int,
+    private val keepAliveSeconds: Int,
+) : RemoteShell {
     override fun exec(script: String, root: Boolean, timeoutSeconds: Int): ExecResult {
-        val session = try { connection.openSession() } catch (e: IOException) { throw SshException("lost the connection: ${e.message}", e) }
+        val session = try { connection.openSession() } catch (e: IOException) { throw SshLostException("lost the connection: ${e.message}", e) }
         try {
             // The script goes in through stdin, so nothing sensitive shows up in a process list and quoting never matters.
             session.execCommand(if (root) "sudo -n bash -s 2>&1" else "bash -s 2>&1")
@@ -56,12 +75,20 @@ class SshShell private constructor(private val connection: Connection) : RemoteS
             // Read output as it arrives: if nobody reads, a chatty command fills the channel window and stalls.
             var output = ByteArray(0)
             val reader = thread(isDaemon = true, name = "ssh-output") { output = runCatching { session.stdout.readBytes() }.getOrDefault(output) }
-            val status = session.waitForCondition(ChannelCondition.EXIT_STATUS or ChannelCondition.CLOSED, timeoutSeconds * 1000L)
-            if (status and ChannelCondition.TIMEOUT != 0) throw SshException("a setup step took longer than $timeoutSeconds seconds")
+            val deadline = System.nanoTime() + timeoutSeconds * 1_000_000_000L
+            while (true) {
+                val remainingMs = (deadline - System.nanoTime()) / 1_000_000
+                if (remainingMs <= 0) throw SshException("a setup step took longer than $timeoutSeconds seconds")
+                val status = session.waitForCondition(ChannelCondition.EXIT_STATUS or ChannelCondition.CLOSED, minOf(remainingMs, keepAliveSeconds * 1000L))
+                if (status and ChannelCondition.TIMEOUT == 0) break
+                try { connection.sendIgnorePacket() } catch (e: IOException) { throw SshLostException("lost the connection: ${e.message}", e) }
+            }
             reader.join(5_000)
-            return ExecResult(session.exitStatus ?: -1, output.decodeToString())
+            // No exit status means the connection closed before the command finished; that is not "exit -1".
+            val code = session.exitStatus ?: throw SshLostException("the connection closed before the step finished")
+            return ExecResult(code, output.decodeToString())
         } catch (e: IOException) {
-            throw SshException("lost the connection: ${e.message}", e)
+            throw SshLostException("lost the connection: ${e.message}", e)
         } finally {
             session.close()
         }
@@ -73,14 +100,22 @@ class SshShell private constructor(private val connection: Connection) : RemoteS
         try {
             connection.createSCPClient().put(content, name, dir, mode)
         } catch (e: IOException) {
-            throw SshException("could not upload $name: ${e.message}", e)
+            throw SshLostException("could not upload $name: ${e.message}", e)
         }
+    }
+
+    override fun reconnect() {
+        runCatching { connection.close() }
+        connection = openConnection(target, auth, hostKeyCheck, timeoutMs)
     }
 
     override fun close() = connection.close()
 
     companion object {
-        fun connect(target: SshTarget, auth: SshAuth, hostKeyCheck: HostKeyCheck, timeoutMs: Int = 15_000): SshShell {
+        fun connect(target: SshTarget, auth: SshAuth, hostKeyCheck: HostKeyCheck, timeoutMs: Int = 15_000, keepAliveSeconds: Int = 15): SshShell =
+            SshShell(openConnection(target, auth, hostKeyCheck, timeoutMs), target, auth, hostKeyCheck, timeoutMs, keepAliveSeconds)
+
+        private fun openConnection(target: SshTarget, auth: SshAuth, hostKeyCheck: HostKeyCheck, timeoutMs: Int): Connection {
             val connection = Connection(target.host, target.port)
             val rejected = AtomicBoolean(false)
             try {
@@ -103,7 +138,7 @@ class SshShell private constructor(private val connection: Connection) : RemoteS
                     is SshAuth.Generated -> connection.authenticateWithPublicKey(target.user, auth.keyPair)
                 }
                 if (!authenticated) throw SshException("The server did not accept those credentials for ${target.user}@${target.host}.")
-                return SshShell(connection)
+                return connection
             } catch (e: SshException) {
                 connection.close(); throw e
             } catch (e: IOException) {

@@ -50,6 +50,7 @@ private class Recorder : AppActions {
     override fun openDigitalOcean() { calls += "openDigitalOcean" }
     override fun connectDigitalOcean(token: String) { calls += "connectDo:$token" }
     override fun deleteMachine(id: String) { calls += "deleteMachine:$id" }
+    override fun deleteOrphan(id: Long) { calls += "deleteOrphan:$id" }
     override fun dismissDigitalOceanFailure() { calls += "dismissDoFailure" }
     override fun dismissCrash() { calls += "dismissCrash" }
     override fun shareLog() { calls += "shareLog" }
@@ -267,6 +268,15 @@ class ScreensTest {
         rule.onNodeWithText("Only remove from this app").assertIsDisplayed()
         rule.onNodeWithText("Delete machine").performClick()
         assertEquals(listOf("deleteMachine:do1"), rec.calls)
+    }
+
+    @Test fun `a leftover machine that may still be billing can be deleted from settings`() {
+        val rec = Recorder()
+        rule.setContent { KamalTheme { SettingsScreen(UiState(apiKey = "k", orphanDroplets = listOf(624880369L)), rec) } }
+        rule.onNodeWithText("Leftover machine (droplet 624880369)").assertIsDisplayed()
+        rule.onNodeWithText("may still be billing", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Delete now").performClick()
+        assertEquals(listOf("deleteOrphan:624880369"), rec.calls)
     }
 
     @Test fun `without a token the screen asks for one with the permissions it needs`() {

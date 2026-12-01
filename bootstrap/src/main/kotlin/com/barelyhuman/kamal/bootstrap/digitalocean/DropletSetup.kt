@@ -51,6 +51,9 @@ class DropletSetup(
     private val newKey: () -> SshKeyMaterial = { SshKeyMaterial.generate(2048) },
     private val sleep: suspend (Long) -> Unit = { delay(it) },
     private val now: () -> Long = { System.currentTimeMillis() },
+    /** Called when a machine could not be deleted, so the app can remember it and keep trying. */
+    private val onUndeleted: (Long) -> Unit = {},
+    private val deleteBackoffMs: Long = 3_000,
 ) {
     suspend fun create(spec: DropletSpec, progress: (String) -> Unit = {}): DropletResult {
         var dropletId: Long? = null
@@ -127,15 +130,26 @@ class DropletSetup(
         throw DropletSetupException("Could not log in to the new machine within ${timeouts.sshMs / 60_000} minutes ($last).")
     }
 
-    private suspend fun cleanUp(id: Long): String =
-        try {
-            api.deleteDroplet(id)
-            "The new machine was deleted again, so it will not be billed."
-        } catch (e: Exception) {
-            "I could not delete the new machine automatically. Delete droplet $id in the DigitalOcean dashboard to stop being charged."
+    /** Deleting is retried with growing pauses: the same network trouble that broke setup often breaks the first delete too. */
+    private suspend fun cleanUp(id: Long): String {
+        var reason = ""
+        for (attempt in 1..DELETE_ATTEMPTS) {
+            try {
+                api.deleteDroplet(id)
+                return "The new machine was deleted again, so it will not be billed."
+            } catch (e: Exception) {
+                reason = e.message ?: e::class.simpleName.orEmpty()
+                // A refused token will not start working a few seconds later.
+                if (e is DigitalOceanException && (e.status == 401 || e.status == 403)) break
+                if (attempt < DELETE_ATTEMPTS) sleep(deleteBackoffMs * attempt)
+            }
         }
+        onUndeleted(id)
+        return "I could not delete the new machine automatically ($reason). Delete droplet $id in the DigitalOcean dashboard to stop being charged."
+    }
 
     private companion object {
+        const val DELETE_ATTEMPTS = 4
         // Removes the one-time login right away and stops sshd a few seconds later, after this session has ended.
         val LOCK_DOWN = """
             set -eu
