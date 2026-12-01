@@ -79,7 +79,7 @@ jobs:
       - name: Upload debug APK
         uses: actions/upload-artifact@v6
         with:
-          name: mobile-ollama-debug-${{ github.sha }}
+          name: kamal-debug-${{ github.sha }}
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
@@ -114,4 +114,4 @@ jobs:
 
       - name: Runner service log
         if: failure()
-        run: sudo journalctl -u mobile-ollama-runner.service -n 60 --no-pager || true
+        run: sudo journalctl -u kamal-runner.service -n 60 --no-pager || true
