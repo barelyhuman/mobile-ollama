@@ -9,7 +9,7 @@ import org.junit.Test
 private val harnessLoopProbeNames = listOf(
     "edit-crlf-file", "edit-with-pasted-line-numbers", "ambiguous-delete-asks-first",
     "args-with-foreign-names", "run-command-with-cmd-arg", "fix-failure-after-noisy-output",
-    "grep-for-calls-with-paren", "recover-from-failed-command",
+    "grep-for-calls-with-paren", "recover-from-failed-command", "edit-in-wide-file",
 )
 
 class ScenariosTest {
@@ -36,6 +36,15 @@ class ScenariosTest {
         val r = EvalRunner.run(s, ScriptedModel(s.script), "scripted")
         assertTrue(r.detail, r.passed)
         assertEquals(0, r.toolErrors)
+    }
+
+    @Test fun `a wide file's first read fits the output cap and says where to continue`() = runTest {
+        val s = builtinScenarios.first { it.name == "edit-in-wide-file" }
+        val r = EvalRunner.run(s, ScriptedModel(s.script), "scripted")
+        assertTrue(r.detail, r.passed)
+        val firstRead = r.transcript.first { it.role == "tool" }.content
+        assertTrue(firstRead.takeLast(200), Regex("\\[showing lines 1-\\d+ of 301; use offset=\\d+ to continue]$").containsMatchIn(firstRead))
+        assertTrue("${firstRead.length}", firstRead.length <= 8_000)
     }
 
     @Test fun `recover-from-error records exactly one tool error`() = runTest {

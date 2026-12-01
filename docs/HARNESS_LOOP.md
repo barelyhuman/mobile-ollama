@@ -49,6 +49,7 @@ Pass counts are scripted: tuning = non-held-out scenarios, held-out = scenarios 
 | 1 | `edit-crlf-file`, `edit-with-pasted-line-numbers` (probes), `ambiguous-delete-asks-first` | `edit_file` repairs two invisible mismatches | 23/25 -> 25/25 | 7/7 -> 7/7 | yes |
 | 2 | `args-with-foreign-names`, `run-command-with-cmd-arg` (probes), `fix-failure-after-noisy-output` | argument-name aliases in `validateArgs` | 26/28 -> 28/28 | 7/7 -> 7/7 | yes |
 | 3 | `grep-for-calls-with-paren` (probe, measured by tool errors), `recover-from-failed-command` | `grep` searches an invalid regex as literal text | 30/30 -> 30/30; probe tool errors 1 -> 0 | 7/7 -> 7/7 | yes |
+| 4 | `edit-in-wide-file` (probe, measured by a transcript test) | `read_file` pages by size as well as lines | 31/31 -> 31/31; transcript test fail -> pass | 7/7 -> 7/7 | yes |
 
 ### Iteration 1: exact-match edits that fail for reasons the model cannot see
 
@@ -122,3 +123,24 @@ Change (`FileTools.kt`, `Grep`): an invalid pattern is searched as literal text,
 after. It guards the case where a failing command is not a tool error, so the model must read the output.
 
 After: 37/37, probe tool errors 0. Kept.
+
+### Iteration 4: a page of long lines lost its "continue" footer
+
+Before (scripted): the file check passed, but the new transcript test failed:
+
+```
+edit-in-wide-file      PASS  steps=5  calls=4  errors=0
+ScenariosTest > a wide file's first read fits the output cap and says where to continue FAILED
+```
+
+`read_file` returns up to 400 lines, but the agent loop cuts every tool result at 8,000 characters. With ~130-char
+lines (CSV, logs, minified code) the read was cut mid-line around line 60, with
+`[output truncated at 8000 characters]` and no offset. The `use offset=N to continue` footer was cut away, so the
+model could not tell where to resume.
+
+Change (`FileTools.kt`, `ReadFile`): also stop at about 7,500 characters (below the loop cap, like `run_command`),
+always on a whole line, with an accurate footer. A single line longer than that is shown cut, with a note to use
+grep. The tool description now says pages come back with a continue offset and that line numbers are not part of
+the file (this also helps with the iteration 1 problem). Short-line files read exactly as before.
+
+After: 38/38 and the transcript test passes. Kept.

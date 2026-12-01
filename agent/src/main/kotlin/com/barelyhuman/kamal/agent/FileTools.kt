@@ -13,9 +13,14 @@ private fun File.looksBinary(): Boolean = inputStream().use { s ->
 fun fileTools(ws: Workspace): List<Tool> =
     listOf(ReadFile(ws), ListDir(ws), Grep(ws), WriteFile(ws), EditFile(ws))
 
-class ReadFile(private val ws: Workspace) : Tool {
+class ReadFile(
+    private val ws: Workspace,
+    /** Kept below the agent loop's tool-output cap, so a page of long lines ends on a whole line with its "continue" footer. */
+    private val maxChars: Int = 7_500,
+) : Tool {
     override val name = "read_file"
-    override val description = "Read a text file. Returns numbered lines. Use offset/limit for large files."
+    override val description = "Read a text file. Returns numbered lines (the numbers are not part of the file). " +
+        "Long files come back a page at a time; the last line says which offset to continue from."
     override val readOnly = true
     override val params = listOf(
         Param("path", ParamType.STRING, "File path relative to the workspace"),
@@ -35,9 +40,19 @@ class ReadFile(private val ws: Workspace) : Tool {
         ws.markRead(file)
         if (lines.isEmpty()) return ToolResult("(empty file)")
         if (offset > lines.size) throw ToolException("error: offset $offset is past the end of the file (${lines.size} lines)")
-        val slice = lines.drop(offset - 1).take(limit)
-        val body = slice.mapIndexed { i, l -> "${(offset + i).toString().padStart(6)}\t$l" }.joinToString("\n")
-        val last = offset + slice.size - 1
+        val shown = mutableListOf<String>()
+        var size = 0
+        for ((i, l) in lines.drop(offset - 1).take(limit).withIndex()) {
+            var row = "${(offset + i).toString().padStart(6)}\t$l"
+            if (shown.isEmpty() && row.length > maxChars) {
+                // One huge line (minified code, data): show its start rather than nothing.
+                row = row.take(maxChars) + " [line cut at $maxChars characters; use grep to find text in it]"
+            } else if (size + row.length + 1 > maxChars) break
+            shown += row
+            size += row.length + 1
+        }
+        val body = shown.joinToString("\n")
+        val last = offset + shown.size - 1
         val more = if (last < lines.size) "\n[showing lines $offset-$last of ${lines.size}; use offset=${last + 1} to continue]" else ""
         return ToolResult(body + more)
     }

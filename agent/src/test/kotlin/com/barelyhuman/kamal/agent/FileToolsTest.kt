@@ -34,6 +34,26 @@ class FileToolsTest {
         assertTrue(run("read_file", "path" to "a.txt", "offset" to 9).isError)
     }
 
+    @Test fun `read_file pages long lines by size and keeps its continue footer under the loop cap`() = runTest {
+        file("wide.txt", (1..400).joinToString("\n") { "x".repeat(100) + it })
+        val r = run("read_file", "path" to "wide.txt").output
+        assertTrue(r.length.toString(), r.length < AgentConfig("").maxToolOutputChars)
+        val footer = Regex("\\[showing lines 1-(\\d+) of 400; use offset=(\\d+) to continue]$").find(r)
+        assertTrue(r.takeLast(120), footer != null)
+        val last = footer!!.groupValues[1].toInt()
+        assertTrue(r.lines()[last - 1], r.lines()[last - 1].endsWith("x" + last)) // ends on a whole line
+        assertEquals(last + 1, footer.groupValues[2].toInt())
+        // Continuing from the footer picks up the next line.
+        assertTrue(run("read_file", "path" to "wide.txt", "offset" to last + 1).output.startsWith("%6d\t".format(last + 1)))
+    }
+
+    @Test fun `read_file shows the start of a single line longer than the budget`() = runTest {
+        file("min.js", "a".repeat(20_000) + "\nshort")
+        val r = run("read_file", "path" to "min.js").output
+        assertTrue(r.length.toString(), r.length < AgentConfig("").maxToolOutputChars)
+        assertTrue(r, r.contains("[line cut at") && r.endsWith("use offset=2 to continue]"))
+    }
+
     @Test fun `read_file rejects directories, binaries and missing files`() = runTest {
         File(ws.root, "d").mkdirs()
         File(ws.root, "b.bin").writeBytes(byteArrayOf(1, 0, 2))

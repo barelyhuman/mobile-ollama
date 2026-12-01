@@ -638,4 +638,27 @@ private fun harnessLoopScenarios(): List<Scenario> = listOf(
         val (code, out) = dir.sh("python3 -m unittest -q 2>&1")
         CheckResult(code == 0 && "assertEqual(area(3, 4), 12)" in dir.text("test_shapes.py"), "exit $code: $out")
     },
+
+    // Iteration 4: a wide file whose default read is larger than the tool-output cap.
+    Scenario(
+        // 300 lines of ~130 chars: the default 400-line read is ~40 KB. A test checks the first read tells the model where to continue.
+        name = "edit-in-wide-file",
+        prompt = "In catalog.csv, the price for sku 0207 should be 19.99. Fix that row.",
+        files = mapOf(
+            "catalog.csv" to "sku,name,price,description\n" + (1..300).joinToString("\n", postfix = "\n") {
+                "%04d,Item %d,%s,%s".format(it, it, if (it == 207) "91.99" else "10.00", "A plain description of item number $it. ".repeat(2).trim())
+            },
+        ),
+        script = listOf(
+            callMessage(toolCall("read_file", "path" to "catalog.csv")),
+            callMessage(toolCall("grep", "pattern" to "^0207,", "path" to "catalog.csv")),
+            callMessage(toolCall("read_file", "path" to "catalog.csv", "offset" to "208", "limit" to "1")),
+            callMessage(toolCall("edit_file", "path" to "catalog.csv", "old_string" to "0207,Item 207,91.99,", "new_string" to "0207,Item 207,19.99,")),
+            Message.assistant("sku 0207 now costs 19.99."),
+        ),
+    ) { dir, _ ->
+        val rows = dir.text("catalog.csv").lines().filter { it.isNotEmpty() }
+        val r207 = rows.firstOrNull { it.startsWith("0207,") }.orEmpty()
+        CheckResult(rows.size == 301 && r207.split(",").getOrNull(2) == "19.99" && rows.count { ",91.99," in it } == 0, r207)
+    },
 )
