@@ -9,7 +9,7 @@ import org.junit.Test
 private val harnessLoopProbeNames = listOf(
     "edit-crlf-file", "edit-with-pasted-line-numbers", "ambiguous-delete-asks-first",
     "args-with-foreign-names", "run-command-with-cmd-arg", "fix-failure-after-noisy-output",
-    "grep-for-calls-with-paren", "recover-from-failed-command", "edit-in-wide-file",
+    "grep-for-calls-with-paren", "recover-from-failed-command", "edit-in-wide-file", "edit-tab-indented-file",
 )
 
 class ScenariosTest {
@@ -45,6 +45,14 @@ class ScenariosTest {
         val firstRead = r.transcript.first { it.role == "tool" }.content
         assertTrue(firstRead.takeLast(200), Regex("\\[showing lines 1-\\d+ of 301; use offset=\\d+ to continue]$").containsMatchIn(firstRead))
         assertTrue("${firstRead.length}", firstRead.length <= 8_000)
+    }
+
+    @Test fun `an edit that misses on indentation is shown the real text`() = runTest {
+        val s = builtinScenarios.first { it.name == "edit-tab-indented-file" }
+        val r = EvalRunner.run(s, ScriptedModel(s.script), "scripted")
+        assertTrue(r.detail, r.passed)
+        val miss = r.transcript.filter { it.role == "tool" }[1].content
+        assertTrue(miss, miss.contains("[line 7]\n\treturn \"hello \" + name"))
     }
 
     @Test fun `recover-from-error records exactly one tool error`() = runTest {

@@ -50,6 +50,14 @@ Pass counts are scripted: tuning = non-held-out scenarios, held-out = scenarios 
 | 2 | `args-with-foreign-names`, `run-command-with-cmd-arg` (probes), `fix-failure-after-noisy-output` | argument-name aliases in `validateArgs` | 26/28 -> 28/28 | 7/7 -> 7/7 | yes |
 | 3 | `grep-for-calls-with-paren` (probe, measured by tool errors), `recover-from-failed-command` | `grep` searches an invalid regex as literal text | 30/30 -> 30/30; probe tool errors 1 -> 0 | 7/7 -> 7/7 | yes |
 | 4 | `edit-in-wide-file` (probe, measured by a transcript test) | `read_file` pages by size as well as lines | 31/31 -> 31/31; transcript test fail -> pass | 7/7 -> 7/7 | yes |
+| 5 | `edit-tab-indented-file` (probe, measured by a transcript test) | `edit_file` "not found" shows the same text with its real whitespace | 32/32 -> 32/32; transcript test fail -> pass | 7/7 -> 7/7 | yes |
+
+Stopped after iteration 5 of a possible 6. The remaining candidates were prompt changes, and a scripted gate cannot
+measure a prompt change (the script ignores the prompt), so making one would break the "keep only if measured"
+rule. None of the five harness changes was reverted: each was checked against the gate, the tuning and held-out
+counts and its own test, and none made any of them worse. Nothing was tried and thrown away, so there is no
+revert to report. That is partly because the scripted gate is a weak filter: it can show that a change helps
+the harness, but it cannot catch a change that confuses a real model.
 
 ### Iteration 1: exact-match edits that fail for reasons the model cannot see
 
@@ -144,3 +152,42 @@ grep. The tool description now says pages come back with a continue offset and t
 the file (this also helps with the iteration 1 problem). Short-line files read exactly as before.
 
 After: 38/38 and the transcript test passes. Kept.
+
+### Iteration 5: "not found" because of indentation
+
+Before (scripted, measured with the fix temporarily removed): the file check passed because the script retries
+with the right text, but the new transcript test failed:
+
+```
+edit-tab-indented-file PASS  steps=4  calls=3  errors=1
+ScenariosTest > an edit that misses on indentation is shown the real text FAILED
+```
+
+The most common `old_string` miss is whitespace: spaces where the file has tabs, or the wrong indent depth.
+The error said only "whitespace must match exactly", so the model had to re-read the file and guess again.
+
+Change (`FileTools.kt`, `nearMisses`): when `old_string` is not found, look for lines that equal its lines with
+leading and trailing whitespace ignored, and show up to three such blocks verbatim with their line numbers, so the
+model can copy the real text. Nothing is edited automatically: re-indenting is not safe in Python or YAML. If
+nothing is similar, the error is unchanged.
+
+After: 39/39 and the transcript test passes. Kept.
+
+## Totals
+
+- Scripted gate: 26/26 at the start -> 39/39 at the end (13 scenarios added: 3 held-out, 10 tuning).
+- Tuning scenarios: 22/22 -> 32/32. Four tuning scenarios failed their file check before their fix. Three more
+  passed their file check but failed a test on tool errors or the transcript before their fix.
+- Held-out: 4/4 -> 7/7, never below 100% in any iteration. In scripted mode this only shows that nothing regressed.
+- Kept 5 harness changes, reverted 0.
+
+## What remains unmeasured
+
+- **Model gains.** No live runs were made (no `OLLAMA_API_KEY`). Whether these changes raise a real model's pass
+  rate is unknown. Suggested first live run (about 60 calls at most):
+  `evals --live gpt-oss:20b --runs 1` restricted to the 13 new scenarios, then the full set at `--runs 3` to
+  compare against the 2026-11-29 table in EVALS.md.
+- **Silent repairs.** Aliases and the CRLF/gutter repairs are applied silently or with a short note. A model could
+  come to rely on them. That is harmless here, but it is not measured.
+- **Prompt changes.** None were made, because the scripted gate cannot measure them.
+- **Held-out with a model.** The three new held-out scenarios have only been run with their ideal scripts.

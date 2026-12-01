@@ -185,6 +185,17 @@ class FileToolsTest {
         assertTrue(run("edit_file", "path" to "t.tsv", "old_string" to "     9\tnine", "new_string" to "x").output.contains("not found"))
     }
 
+    @Test fun `not-found edit shows the same text with its real indentation`() = runTest {
+        file("k.py", "class K:\n\tdef run(self):\n\t\treturn 1\n")
+        run("read_file", "path" to "k.py")
+        val r = run("edit_file", "path" to "k.py", "old_string" to "    def run(self):\n        return 1", "new_string" to "    def run(self):\n        return 2")
+        assertTrue(r.isError)
+        assertTrue(r.output, r.output.contains("[line 2]\n\tdef run(self):\n\t\treturn 1"))
+        // Nothing similar: the plain error, no empty hint.
+        val none = run("edit_file", "path" to "k.py", "old_string" to "zzz", "new_string" to "q")
+        assertTrue(none.output, none.output.endsWith("whitespace must match exactly"))
+    }
+
     @Test fun `ambiguous edit error shows each match with its context`() = runTest {
         file("n.py", "class A:\n    def name(self):\n        return 1\n\n\nclass B:\n    def name(self):\n        return 1\n")
         run("read_file", "path" to "n.py")

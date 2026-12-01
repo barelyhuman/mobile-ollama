@@ -185,7 +185,7 @@ class EditFile(private val ws: Workspace) : Tool {
         if (givenOld == givenNew) throw ToolException("error: old_string and new_string are identical")
         val text = file.readText()
         val (old, new, note) = findEdit(text, givenOld, givenNew)
-            ?: throw ToolException("error: old_string not found in ${args.string("path")}. Re-read the file; whitespace must match exactly")
+            ?: throw ToolException("error: old_string not found in ${args.string("path")}. Re-read the file; whitespace must match exactly" + nearMisses(text, givenOld))
         val count = Regex(Regex.escape(old)).findAll(text).count()
         if (count > 1 && !args.boolean("replace_all")) {
             val lines = text.lines()
@@ -203,6 +203,20 @@ class EditFile(private val ws: Workspace) : Tool {
         val preview = (old.lines().map { "- ${it.removeSuffix("\r")}" } + new.lines().map { "+ ${it.removeSuffix("\r")}" }).take(20).joinToString("\n")
         return ToolResult("edited ${ws.relative(file)} ($count replacement${if (count == 1) "" else "s"})${note?.let { " [$it]" }.orEmpty()}\n$preview")
     }
+}
+
+/**
+ * For a failed edit: where the file has lines that equal old_string's lines once surrounding whitespace is ignored
+ * (wrong indentation, tabs vs spaces, trailing spaces), shown verbatim so the model can copy them. Empty if none.
+ */
+internal fun nearMisses(text: String, old: String): String {
+    val want = old.lines().map { it.trim() }.dropWhile { it.isEmpty() }.dropLastWhile { it.isEmpty() }
+    if (want.isEmpty()) return ""
+    val lines = text.lines().map { it.removeSuffix("\r") }
+    val hits = (0..lines.size - want.size).filter { start -> want.indices.all { lines[start + it].trim() == want[it] } }
+    if (hits.isEmpty()) return ""
+    val blocks = hits.take(3).joinToString("\n") { start -> "[line ${start + 1}]\n" + lines.subList(start, start + want.size).joinToString("\n") }
+    return ". The same text with different whitespace or indentation is here; copy it exactly as shown:\n$blocks"
 }
 
 internal data class EditMatch(val old: String, val new: String, val note: String?)

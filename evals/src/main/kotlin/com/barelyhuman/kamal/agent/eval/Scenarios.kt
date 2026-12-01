@@ -661,4 +661,20 @@ private fun harnessLoopScenarios(): List<Scenario> = listOf(
         val r207 = rows.firstOrNull { it.startsWith("0207,") }.orEmpty()
         CheckResult(rows.size == 301 && r207.split(",").getOrNull(2) == "19.99" && rows.count { ",91.99," in it } == 0, r207)
     },
+
+    // Iteration 5: an edit that misses on indentation, then a retry. A test checks the error showed the real text.
+    Scenario(
+        name = "edit-tab-indented-file",
+        prompt = "In main.go, make greet return \"hi \" + name instead of \"hello \" + name.",
+        files = mapOf("main.go" to "package main\n\nfunc greet(name string) string {\n\tif name == \"\" {\n\t\treturn \"hello\"\n\t}\n\treturn \"hello \" + name\n}\n"),
+        script = listOf(
+            callMessage(toolCall("read_file", "path" to "main.go")),
+            callMessage(toolCall("edit_file", "path" to "main.go", "old_string" to "    return \"hello \" + name", "new_string" to "    return \"hi \" + name")),
+            callMessage(toolCall("edit_file", "path" to "main.go", "old_string" to "\treturn \"hello \" + name", "new_string" to "\treturn \"hi \" + name")),
+            Message.assistant("greet now returns \"hi \" + name."),
+        ),
+    ) { dir, _ ->
+        val t = dir.text("main.go")
+        CheckResult("\treturn \"hi \" + name\n" in t && "\t\treturn \"hello\"\n" in t && "    " !in t, t)
+    },
 )
