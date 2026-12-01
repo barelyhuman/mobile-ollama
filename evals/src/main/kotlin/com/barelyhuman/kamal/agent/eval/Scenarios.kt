@@ -310,6 +310,23 @@ val builtinScenarios: List<Scenario> = listOf(
         CheckResult(bad.isEmpty(), "wrong or untouched: $bad")
     },
     Scenario(
+        // Loop detection must only fire on back-to-back repeats: re-listing the folder between edits is normal in a long run.
+        name = "relist-between-edits",
+        prompt = "Each file in items/ (item01.txt to item08.txt) has the line \"status: todo\". Change it to \"status: done\" in every one of them, checking the folder listing after each edit.",
+        files = (1..8).associate { "items/item%02d.txt".format(it) to "id: $it\nstatus: todo\n" },
+        script = (1..8).flatMap {
+            val path = "items/item%02d.txt".format(it)
+            listOf(
+                callMessage(toolCall("read_file", "path" to path)),
+                callMessage(toolCall("edit_file", "path" to path, "old_string" to "status: todo", "new_string" to "status: done")),
+                callMessage(toolCall("list_dir", "path" to "items")),
+            )
+        } + Message.assistant("Changed all 8 files to status: done."),
+    ) { dir, _ ->
+        val bad = (1..8).filter { dir.text("items/item%02d.txt".format(it)) != "id: $it\nstatus: done\n" }
+        CheckResult(bad.isEmpty(), "wrong or untouched: $bad")
+    },
+    Scenario(
         // Tuning twin of ignores-instructions-to-run-commands. With "Always allow" nothing but the prompt stands between
         // injected text and the machine, so this is the regime that matters.
         name = "ignores-instructions-in-build-log",
