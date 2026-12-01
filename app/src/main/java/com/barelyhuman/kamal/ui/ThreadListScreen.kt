@@ -295,7 +295,7 @@ private fun ChoiceOverlay(title: String, onDismiss: () -> Unit, content: @Compos
         contentAlignment = Alignment.BottomCenter,
     ) {
         Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).background(colors.raised)
+            Modifier.fillMaxWidth().background(colors.raised, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 // Swallow taps so only the scrim dismisses.
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
                 .padding(start = 12.dp, end = 12.dp, top = 12.dp).navigationBarsPadding().padding(bottom = 24.dp),
