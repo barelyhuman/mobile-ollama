@@ -84,6 +84,12 @@ Scripted gate: 26/26. **Live runs of these scenarios have not been done yet.**
 With no cap, the only things that end a run are a final answer, an error, the repeated-call detector (identical
 call five times) and the Stop button. A model that keeps varying its arguments can run until you stop it.
 
+## Harness loop (2026-12-02)
+
+Five harness fixes (CRLF and pasted line numbers in `edit_file`, argument-name aliases, literal grep fallback,
+size-paged `read_file`, whitespace near-miss hints) and 15 new scenarios, 3 of them held out. Scripted only: no
+live runs were made. Details and before/after numbers are in [HARNESS_LOOP.md](HARNESS_LOOP.md).
+
 ## Known gaps
 
 - Dropped turns are not summarized; only saved notes carry over. A model that forgets to call `remember` loses the fact.

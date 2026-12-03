@@ -87,6 +87,21 @@ class WorkspaceAndArgsTest {
         assertEquals("error: missing 'path'. Expected: t(path: string, n?: integer, flag?: boolean)", r.message)
     }
 
+    @Test fun `common argument names from other harnesses are mapped to the declared ones`() {
+        assertEquals("a.txt", ok(buildJsonObject { put("file_path", "a.txt") }).args.string("path"))
+        val edit = EditFile(workspace())
+        val r = validateArgs(edit, buildJsonObject { put("filename", "x"); put("old_str", "a"); put("new_str", "b") }) as ArgsResult.Ok
+        assertEquals(listOf("x", "a", "b"), listOf(r.args.string("path"), r.args.string("old_string"), r.args.string("new_string")))
+        // The normalized args (used for loop detection) carry the declared names.
+        assertEquals(setOf("path", "old_string", "new_string"), r.normalized.keys)
+    }
+
+    @Test fun `aliases never override a declared argument and are not guessed between`() {
+        assertEquals("real", ok(buildJsonObject { put("path", "real"); put("file_path", "alias") }).args.string("path"))
+        val two = validateArgs(tool, buildJsonObject { put("file_path", "a"); put("filename", "b") })
+        assertTrue(two is ArgsResult.Invalid)
+    }
+
     @Test fun `bad types and shapes are invalid`() {
         assertTrue(validateArgs(tool, buildJsonObject { put("path", "a"); put("n", "abc") }) is ArgsResult.Invalid)
         assertTrue(validateArgs(tool, buildJsonObject { put("path", JsonArray(emptyList())) }) is ArgsResult.Invalid)

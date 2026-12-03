@@ -93,7 +93,7 @@ fun validateArgs(tool: Tool, raw: JsonElement): ArgsResult {
             runCatching { AgentJson.parseToJsonElement(raw.content) as? JsonObject }.getOrNull()
                 ?: return ArgsResult.Invalid("error: arguments must be a JSON object. $expected")
         else -> return ArgsResult.Invalid("error: arguments must be a JSON object. $expected")
-    }
+    }.let { resolveAliases(tool, it) }
     val values = mutableMapOf<String, Any>()
     for (p in tool.params) {
         val el = obj[p.name]
@@ -116,4 +116,28 @@ fun validateArgs(tool: Tool, raw: JsonElement): ArgsResult {
         }
     }
     return ArgsResult.Ok(Args(values), obj)
+}
+
+/**
+ * Argument names other agent harnesses use for the same thing. Open models trained on those send them here and
+ * then get "missing 'path'" for a call that was otherwise right.
+ */
+private val PARAM_ALIASES: Map<String, List<String>> = mapOf(
+    "path" to listOf("file_path", "filepath", "file", "filename"),
+    "old_string" to listOf("old_str", "old_text"),
+    "new_string" to listOf("new_str", "new_text"),
+    "command" to listOf("cmd"),
+)
+
+/** Renames an alias to the declared name only when the tool has no param of that name and exactly one alias is present. */
+private fun resolveAliases(tool: Tool, obj: JsonObject): JsonObject {
+    val declared = tool.params.map { it.name }.toSet()
+    var out = obj
+    for ((canonical, aliases) in PARAM_ALIASES) {
+        if (canonical !in declared || canonical in out) continue
+        val present = aliases.filter { it in out && it !in declared }
+        if (present.size != 1) continue
+        out = JsonObject(out.mapKeys { (k, _) -> if (k == present[0]) canonical else k })
+    }
+    return out
 }
