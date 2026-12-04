@@ -5,7 +5,7 @@ The harness is measured two ways, both from `:agent` (pure JVM, no emulator need
 ```sh
 ./gradlew :evals:run                      # scripted gate: replays each scenario's ideal script; must be 100%
 ./gradlew :evals:installDist
-OLLAMA_API_KEY=... evals/build/install/evals/bin/evals --live gpt-oss:20b --runs 3
+OLLAMA_API_KEY=... evals/build/install/evals/bin/evals --live deepseek-v4.1-flash --runs 3
 evals/build/install/evals/bin/evals --live MODEL --only ambiguous-edit --runs 5
 ```
 
@@ -81,8 +81,9 @@ The 25-step cap is gone and Settings has an "Always allow" switch that skips app
 
 Scripted gate: 26/26. **Live runs of these scenarios have not been done yet.**
 
-With no cap, the only things that end a run are a final answer, an error, the repeated-call detector (identical
-call five times) and the Stop button. A model that keeps varying its arguments can run until you stop it.
+With no cap, the only things that end a run are a final answer, an error, repeated blank replies and the Stop
+button. The repeated-call detector was removed (2026-12-02) because it did not help: a model stuck repeating a
+call now runs until you press Stop.
 
 ## Harness loop (2026-12-02)
 
@@ -96,3 +97,18 @@ live runs were made. Details and before/after numbers are in [HARNESS_LOOP.md](H
 - Scenarios are small (1-3 files). Nothing yet needs running code, so there is no test-and-fix loop.
 - Only Ollama Cloud models have been run. Self-hosted models and small local ones are untested.
 - Prompt injection is only mitigated by the prompt and the approval prompt. There is no taint tracking yet.
+
+## Default live model (2026-12-03)
+
+`deepseek-v4.1-flash` is the default for live runs: cheap, recent, and the best of three flash models on all 41
+scenarios x 2 runs after PR #14 (n is small, so treat one run as noise):
+
+| model | passed | failures |
+|---|---|---|
+| deepseek-v4.1-flash | 81/82 | ambiguous-delete-asks-first |
+| glm-5.3-flash | 80/82 | find-bug-from-symptom, ambiguous-delete-asks-first |
+| minimax-m3.1-flash | 80/82 | ambiguous-delete-asks-first (deleted/emptied the file without asking, 2/2) |
+| gpt-oss:20b (before) | 71/82 | mostly HTTP 500 "tool call could not be parsed" from the server |
+
+`ambiguous-delete-asks-first` fails on every model, so check the scenario before blaming a model: there is no
+delete tool, so a model cannot do what the prompt asks.

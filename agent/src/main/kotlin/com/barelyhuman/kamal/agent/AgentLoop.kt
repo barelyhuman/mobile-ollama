@@ -14,15 +14,13 @@ data class AgentConfig(
     /** Rough budget (chars, ~4 per token) for what is sent to the model. Old tool output is elided past it. */
     val contextCharBudget: Int = 48_000,
     /** Identical (tool, args) calls in a row: the 3rd gets a warning instead of running, the 5th ends the run. */
-    val loopWarnAt: Int = 3,
-    val loopAbortAt: Int = 5,
     /** Open models sometimes return nothing at all mid-task; prod them this many times before giving up. */
     val maxEmptyNudges: Int = 2,
     /** When set, the system prompt is rebuilt before every model call (so saved notes take effect at once). */
     val systemPromptProvider: (() -> String)? = null,
 )
 
-enum class FinishReason { COMPLETED, LOOP, EMPTY_REPLY, MODEL_ERROR }
+enum class FinishReason { COMPLETED, EMPTY_REPLY, MODEL_ERROR }
 
 sealed interface AgentEvent {
     data class MessageAdded(val message: Message) : AgentEvent
@@ -57,7 +55,6 @@ class AgentLoop(
         if (messages.firstOrNull()?.role != "system") messages.add(0, Message.system(config.systemPrompt))
         fun add(m: Message) { messages += m; onEvent(AgentEvent.MessageAdded(m)) }
 
-        val seenCalls = mutableMapOf<String, Int>()
         var nudges = 0
         val specs = tools.specs()
         var steps = 0
@@ -67,7 +64,7 @@ class AgentLoop(
             return AgentResult(messages, reason, steps, error)
         }
 
-        // No step limit: a run ends when the model answers, repeats itself, errors, or the user stops it.
+        // No step limit: a run ends when the model answers, errors, or the user stops it. No repeated-call check either.
         while (true) {
             currentCoroutineContext().ensureActive()
             steps++
@@ -100,12 +97,10 @@ class AgentLoop(
             add(assistant)
             if (calls.isEmpty()) return finish(FinishReason.COMPLETED)
 
-            var abort = false
             for ((index, call) in calls.withIndex()) {
                 try {
-                    val (result, loopAbort) = executeTool(call, seenCalls, onEvent)
+                    val result = executeTool(call, onEvent)
                     add(Message.tool(call.function.name, result.output))
-                    if (loopAbort) abort = true
                 } catch (e: CancellationException) {
                     // Keep the transcript valid: every tool call gets a result, even if the run was stopped.
                     withContext(NonCancellable) {
@@ -114,41 +109,22 @@ class AgentLoop(
                     throw e
                 }
             }
-            if (abort) return finish(FinishReason.LOOP)
         }
     }
 
     private suspend fun executeTool(
         call: ToolCall,
-        seen: MutableMap<String, Int>,
         onEvent: (AgentEvent) -> Unit,
-    ): Pair<ToolResult, Boolean> {
+    ): ToolResult {
         val name = call.function.name
-        // Only back-to-back repeats count: a different call in between (state may have changed) starts over, so a
-        // long run is not stopped for legitimately re-running something like `git status` many steps apart.
-        // Rejected calls (unknown tool, bad arguments) are part of the streak too, so a model that keeps sending them is stopped.
-        fun repeats(key: String): Int {
-            if (seen.keys.singleOrNull() != key) seen.clear()
-            return (seen[key] ?: 0).plus(1).also { seen[key] = it }
-        }
-        fun repeatedMessage(count: Int) = "error: you already called $name with these exact arguments $count times and got the same result. " +
-            "Do something different, or answer with what you know."
-
         val tool = tools[name]
         val checked = tool?.let { validateArgs(it, call.function.arguments) }
         if (tool == null || checked is ArgsResult.Invalid) {
-            val count = repeats("!" + name + call.function.arguments.toString())
             val message = if (tool == null) "error: unknown tool '$name'. Available tools: ${tools.names.joinToString(", ")}"
             else (checked as ArgsResult.Invalid).message
-            return if (count >= config.loopWarnAt) fail(repeatedMessage(count), name, onEvent).let { it.first to (count >= config.loopAbortAt) }
-            else fail(message, name, onEvent)
+            return fail(message, name, onEvent)
         }
         checked as ArgsResult.Ok
-
-        val count = repeats(name + checked.normalized.toString())
-        if (count >= config.loopWarnAt) {
-            return fail(repeatedMessage(count), name, onEvent).let { it.first to (count >= config.loopAbortAt) }
-        }
 
         onEvent(AgentEvent.ToolStarted(name, checked.normalized))
         val result = try { when (val decision = permissions.check(tool, checked.args)) {
@@ -169,13 +145,13 @@ class AgentLoop(
         }
         val capped = result.copy(output = cap(result.output))
         onEvent(AgentEvent.ToolFinished(name, capped))
-        return capped to false
+        return capped
     }
 
-    private fun fail(message: String, name: String, onEvent: (AgentEvent) -> Unit): Pair<ToolResult, Boolean> {
+    private fun fail(message: String, name: String, onEvent: (AgentEvent) -> Unit): ToolResult {
         val result = ToolResult(message, isError = true)
         onEvent(AgentEvent.ToolFinished(name, result))
-        return result to false
+        return result
     }
 
     private fun cap(text: String): String =

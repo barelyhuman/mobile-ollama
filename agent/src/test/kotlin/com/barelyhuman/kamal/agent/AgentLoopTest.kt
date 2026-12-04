@@ -92,23 +92,13 @@ class AgentLoopTest {
         assertEquals(1, r.messages.first { it.role == "assistant" }.toolCalls!!.size)
     }
 
-    @Test fun `repeating the same call gets warned then aborted`() = runTest {
+    @Test fun `the same call repeated is never stopped`() = runTest {
         val same = callMessage(toolCall("list_dir"))
-        val (loop, _, _) = setup(List(10) { same })
-        val r = loop.run(listOf(Message.user("go")))
-        assertEquals(FinishReason.LOOP, r.reason)
-        val results = toolMessages(r).map { it.content }
-        assertEquals(5, results.size)
-        assertFalse(results[1].startsWith("error"))
-        assertTrue(results[2], results[2].contains("already called list_dir"))
-    }
-
-    @Test fun `the same call spread out among other calls is not a loop`() = runTest {
-        val a = callMessage(toolCall("list_dir"))
-        val replies = (0 until 8).flatMap { listOf(a, callMessage(toolCall("grep", "pattern" to "p$it"))) } + Message.assistant("done")
-        val (loop, _, _) = setup(replies)
+        val (loop, _, _) = setup(List(30) { same } + Message.assistant("done"))
         val r = loop.run(listOf(Message.user("go")))
         assertEquals(FinishReason.COMPLETED, r.reason)
+        assertEquals(30, toolMessages(r).size)
+        assertTrue(toolMessages(r).none { it.content.contains("already called") })
     }
 
     @Test fun `there is no step limit`() = runTest {
@@ -200,17 +190,13 @@ class AgentLoopTest {
         assertEquals(FinishReason.COMPLETED, loop.run(listOf(Message.user("go"))).reason)
     }
 
-    @Test fun `endless rejected calls are stopped and a rejected call in between does not make repeats consecutive`() = runTest {
+    @Test fun `rejected calls get an error back and the run carries on`() = runTest {
         val bad = callMessage(toolCall("read_file")) // missing the required path
-        val (loop, _, _) = setup(List(20) { bad })
-        assertEquals(FinishReason.LOOP, loop.run(listOf(Message.user("go"))).reason)
-
-        val a = callMessage(toolCall("list_dir"))
-        val other = callMessage(toolCall("rm_rf", "path" to "/")) // unknown tool
-        val (loop2, _, _) = setup(listOf(a, other, a, other, a, Message.assistant("done")))
-        val r = loop2.run(listOf(Message.user("go")))
+        val unknown = callMessage(toolCall("rm_rf", "path" to "/"))
+        val (loop, _, _) = setup(List(10) { bad } + unknown + Message.assistant("done"))
+        val r = loop.run(listOf(Message.user("go")))
         assertEquals(FinishReason.COMPLETED, r.reason)
-        assertTrue(toolMessages(r).none { it.content.contains("already called") })
+        assertTrue(toolMessages(r).all { it.content.startsWith("error") })
     }
 
     @Test fun `stopping mid-tool finishes the row so it does not stay running`() = runTest {
