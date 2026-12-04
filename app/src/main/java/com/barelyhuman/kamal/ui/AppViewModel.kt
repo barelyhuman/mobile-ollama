@@ -902,7 +902,6 @@ class AppViewModel(
 
     private fun failureMessage(reason: FinishReason, error: String?): String? = when (reason) {
         FinishReason.COMPLETED -> null
-        FinishReason.LOOP -> "Stopped: the model kept repeating the same call."
         FinishReason.EMPTY_REPLY -> "The model returned an empty reply."
         FinishReason.MODEL_ERROR -> error ?: "Request failed"
     }
