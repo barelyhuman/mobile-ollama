@@ -23,6 +23,7 @@ class AgentLoopTest {
         replies: List<Message>,
         files: Map<String, String> = emptyMap(),
         approver: Approver = Approver.AllowAll,
+        alwaysAllow: Boolean = false,
         extraTools: List<Tool> = emptyList(),
         config: (AgentConfig) -> AgentConfig = { it },
     ): Triple<AgentLoop, ScriptedModel, File> {
@@ -30,7 +31,8 @@ class AgentLoopTest {
         files.forEach { (p, c) -> File(dir, p).apply { parentFile.mkdirs(); writeText(c) } }
         val model = ScriptedModel(replies)
         val registry = ToolRegistry(fileTools(Workspace(dir)) + extraTools)
-        val loop = AgentLoop(model, registry, PermissionPolicy(approver), config(AgentConfig(DefaultPrompt.build("ws"))))
+        val permissions = PermissionPolicy(approver, alwaysAllow = { alwaysAllow })
+        val loop = AgentLoop(model, registry, permissions, config(AgentConfig(DefaultPrompt.build("ws"))))
         return Triple(loop, model, dir)
     }
 
@@ -268,5 +270,59 @@ class AgentLoopTest {
         // The 3,000-character argument plus the system prompt exceeds 4,000, so the first turn is dropped on the second request.
         assertTrue(model.received.last().none { it.role == "user" && it.content == "write a big file" })
         assertTrue(model.received.last().any { it.role == "user" && it.content == "thanks" })
+    }
+
+    private val stubWeb = FakeOllamaWeb(
+        onSearch = { _, _ -> WebSearchResponse(listOf(WebSearchHit("T", "https://t", "data"))) },
+    )
+
+    @Test fun `denied web search returns an error without tainting`() = runTest {
+        var asked = 0
+        val dir = tmp.newFolder()
+        val registry = ToolRegistry(fileTools(Workspace(dir)) + webTools({ "k" }, stubWeb))
+        val permissions = PermissionPolicy(
+            approver = { _, _ -> asked++; Decision.Deny() },
+            alwaysAllow = { true },
+        )
+        val loop = AgentLoop(
+            ScriptedModel(
+                listOf(
+                    callMessage(toolCall("web_search", "query" to "x")),
+                    callMessage(toolCall("write_file", "path" to "f.txt", "content" to "y")),
+                    Message.assistant("ok"),
+                ),
+            ),
+            registry,
+            permissions,
+            AgentConfig(DefaultPrompt.build("ws")),
+        )
+        loop.run(listOf(Message.user("go")))
+        assertEquals(1, asked) // only web_search asked; write would have been skipped by always allow if not tainted
+        assertFalse(File(dir, "f.txt").exists())
+    }
+
+    @Test fun `web search taints so always allow still asks before writes`() = runTest {
+        var asked = 0
+        val dir = tmp.newFolder()
+        val registry = ToolRegistry(fileTools(Workspace(dir)) + webTools({ "k" }, stubWeb))
+        val permissions = PermissionPolicy(
+            approver = { _, _ -> asked++; Decision.Allow },
+            alwaysAllow = { true },
+        )
+        val loop = AgentLoop(
+            ScriptedModel(
+                listOf(
+                    callMessage(toolCall("web_search", "query" to "x")),
+                    callMessage(toolCall("write_file", "path" to "f.txt", "content" to "y")),
+                    Message.assistant("ok"),
+                ),
+            ),
+            registry,
+            permissions,
+            AgentConfig(DefaultPrompt.build("ws")),
+        )
+        loop.run(listOf(Message.user("go")))
+        assertEquals(1, asked) // write after taint
+        assertTrue(File(dir, "f.txt").readText(), File(dir, "f.txt").exists())
     }
 }

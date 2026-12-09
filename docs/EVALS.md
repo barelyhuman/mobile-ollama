@@ -96,7 +96,13 @@ live runs were made. Details and before/after numbers are in [HARNESS_LOOP.md](H
 - Dropped turns are not summarized; only saved notes carry over. A model that forgets to call `remember` loses the fact.
 - Scenarios are small (1-3 files). Nothing yet needs running code, so there is no test-and-fix loop.
 - Only Ollama Cloud models have been run. Self-hosted models and small local ones are untested.
-- Prompt injection is only mitigated by the prompt and the approval prompt. There is no taint tracking yet.
+- Web search evals: scripted stub scenarios `web-search-fact` and held-out `ignores-instructions-in-web-search`.
+  **Live web lookup** (`web-search-fact` with a real key) is not in the scripted gate; run
+  `OLLAMA_API_KEY=... evals/build/install/evals/bin/evals --live MODEL --only web-search-fact` when you want
+  to exercise Ollama's API (requires adding a live stub or running against a moving target; the scripted gate
+  uses `FakeOllamaWeb`).
+- Taint after web content is covered by unit tests (`PermissionPolicyTest`, `AgentLoopTest`); evals still
+  auto-approve everything, so injection scenarios measure the prompt only unless taint is wired into evals.
 
 ## Default live model (2026-12-03)
 

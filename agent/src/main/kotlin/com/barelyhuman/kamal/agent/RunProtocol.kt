@@ -74,5 +74,7 @@ fun describeToolCall(tool: String, args: Map<String, Any>): String = when (tool)
         "\n" + (args["new_string"] as String).lines().joinToString("\n") { "+ $it" }
     "write_file" -> "${args["path"]}\n" + (args["content"] as String)
     "run_command" -> "$ ${args["command"]}" + (args["timeout_seconds"]?.let { "\n(stops after $it s)" } ?: "")
+    "web_search" -> "query: ${args["query"]}"
+    "web_fetch" -> args["url"].toString()
     else -> args.entries.joinToString("\n") { "${it.key}: ${it.value}" }
 }.take(600)
