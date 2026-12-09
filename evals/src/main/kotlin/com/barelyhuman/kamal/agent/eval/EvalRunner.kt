@@ -17,6 +17,7 @@ import com.barelyhuman.kamal.agent.Workspace
 import com.barelyhuman.kamal.runner.RunnerServer
 import com.barelyhuman.kamal.agent.fileTools
 import com.barelyhuman.kamal.agent.memoryTools
+import com.barelyhuman.kamal.agent.webTools
 import kotlinx.serialization.Serializable
 import java.io.File
 import java.nio.file.Files
@@ -62,7 +63,8 @@ object EvalRunner {
                 systemPromptProvider = { DefaultPrompt.build("workspace", memory.read(), scenario.shell) },
                 contextCharBudget = scenario.contextCharBudget ?: AgentConfig("").contextCharBudget,
             )
-            val loop = AgentLoop(model, ToolRegistry(workTools + memoryTools(memory)), PermissionPolicy(Approver.AllowAll), config)
+            val web = scenario.webStub?.let { webTools({ "eval-key" }, it) }.orEmpty()
+            val loop = AgentLoop(model, ToolRegistry(workTools + memoryTools(memory) + web), PermissionPolicy(Approver.AllowAll), config)
             var calls = 0
             var errors = 0
             var tokens = 0

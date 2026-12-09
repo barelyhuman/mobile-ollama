@@ -40,6 +40,8 @@ fun describeTool(call: ChatItem.ToolCall): String {
         "run_command" -> phrase(if (running) "Running" else "Ran", call.arg("command"))
         "remember" -> if (running) "Saving note" else "Saved note"
         "forget" -> if (running) "Removing note" else "Removed note"
+        "web_search" -> phrase(if (running) "Searching web for" else "Searched web for", call.arg("query")?.let { "\"$it\"" })
+        "web_fetch" -> phrase(if (running) "Fetching" else "Fetched", call.arg("url")?.let { basename(it) })
         else -> call.name
     }
 }
@@ -51,7 +53,7 @@ fun toolSummary(calls: List<ChatItem.ToolCall>): String {
     val counts = LinkedHashMap<String, Int>()
     for (c in calls) {
         val group = when (c.name) {
-            "read_file", "list_dir", "grep", "run_command" -> c.name
+            "read_file", "list_dir", "grep", "run_command", "web_search", "web_fetch" -> c.name
             "edit_file", "write_file" -> "edit"
             "remember", "forget" -> "notes"
             else -> "other"
@@ -65,6 +67,8 @@ fun toolSummary(calls: List<ChatItem.ToolCall>): String {
             "grep" -> "searched ${plural(n, "time", "times")}"
             "edit" -> "edited $n"
             "run_command" -> "ran ${plural(n, "command", "commands")}"
+            "web_search" -> "web searched ${plural(n, "time", "times")}"
+            "web_fetch" -> "fetched ${plural(n, "page", "pages")}"
             "notes" -> "updated notes"
             else -> plural(n, "tool call", "tool calls")
         }

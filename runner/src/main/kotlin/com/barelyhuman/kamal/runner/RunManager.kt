@@ -22,6 +22,7 @@ import com.barelyhuman.kamal.agent.ToolActivity
 import com.barelyhuman.kamal.agent.ToolRegistry
 import com.barelyhuman.kamal.agent.describeToolCall
 import com.barelyhuman.kamal.agent.memoryTools
+import com.barelyhuman.kamal.agent.webTools
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -92,13 +93,16 @@ class RunManager(
 
     private suspend fun drive(run: HostedRun, workspace: String, request: StartRun) {
         try {
-            val tools = toolsFor(workspace) + memoryTools(run.notes)
+            val tools = toolsFor(workspace) + memoryTools(run.notes) + webTools({ request.apiKey })
             val loop = AgentLoop(
                 model = models.create(request),
                 tools = ToolRegistry(tools),
-                permissions = PermissionPolicy(Approver { tool, args ->
-                    if (run.alwaysAllow) Decision.Allow else run.ask(tool.name, describeToolCall(tool.name, args.toMap()))
-                }),
+                permissions = PermissionPolicy(
+                    approver = Approver { tool, args ->
+                        run.ask(tool.name, describeToolCall(tool.name, args.toMap()))
+                    },
+                    alwaysAllow = { run.alwaysAllow },
+                ),
                 config = AgentConfig(
                     systemPrompt = DefaultPrompt.build("workspace", run.notes.read(), shell = true),
                     systemPromptProvider = { DefaultPrompt.build("workspace", run.notes.read(), shell = true) },

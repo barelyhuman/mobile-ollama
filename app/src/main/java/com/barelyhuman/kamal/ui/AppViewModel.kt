@@ -35,6 +35,7 @@ import com.barelyhuman.kamal.agent.ToolRegistry
 import com.barelyhuman.kamal.agent.ToolStatus
 import com.barelyhuman.kamal.agent.Workspace
 import com.barelyhuman.kamal.agent.fileTools
+import com.barelyhuman.kamal.agent.webTools
 import com.barelyhuman.kamal.agent.memoryTools
 import com.barelyhuman.kamal.agent.rebuildItems
 import com.barelyhuman.kamal.agent.summarizeArgs
@@ -828,7 +829,10 @@ class AppViewModel(
             val loop = AgentLoop(
                 model = deps.modelFactory(settings, chat.model, s.apiKey.ifBlank { null }),
                 tools = ToolRegistry(workTools + memoryTools(memory)),
-                permissions = PermissionPolicy(Approver { tool, args -> if (_state.value.settings.alwaysAllow) Decision.Allow else askUser(id, tool, args) }),
+                permissions = PermissionPolicy(
+                    approver = Approver { tool, args -> askUser(id, tool, args) },
+                    alwaysAllow = { _state.value.settings.alwaysAllow },
+                ),
                 config = AgentConfig(
                     systemPrompt = DefaultPrompt.build("workspace", memory.read(), remote),
                     systemPromptProvider = { DefaultPrompt.build("workspace", memory.read(), remote) },
@@ -996,13 +1000,17 @@ class AppViewModel(
 
     /** The phone's own sandbox, or the files and shell of the machine this thread lives on. */
     private suspend fun workTools(chat: ChatState, threadId: String): List<Tool> {
-        if (chat.workspace == DEVICE_WORKSPACE) return fileTools(Workspace(deps.threads.workspace(threadId)))
+        val key = _state.value.apiKey.ifBlank { null }
+        val web = webTools({ key })
+        if (chat.workspace == DEVICE_WORKSPACE) {
+            return fileTools(Workspace(deps.threads.workspace(threadId))) + web
+        }
         val env = deps.environments.list().firstOrNull { "$REMOTE_PREFIX${it.id}" == chat.workspace }
             ?: throw ToolException("error: this thread's machine was removed. Start a new thread to use another one.")
         val token = deps.secrets.get(env.tokenSecretName)
             ?: throw ToolException("error: the access token for ${env.name} is missing. Set the machine up again.")
         return try {
-            deps.remoteToolbox(env, token, threadId).tools()
+            deps.remoteToolbox(env, token, threadId).tools() + web
         } catch (e: ToolException) {
             throw ToolException("error: ${env.name}: ${e.message?.removePrefix("error: ")}")
         }

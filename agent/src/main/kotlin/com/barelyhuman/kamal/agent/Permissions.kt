@@ -15,7 +15,23 @@ fun interface Approver {
     }
 }
 
-class PermissionPolicy(private val approver: Approver) {
-    suspend fun check(tool: Tool, args: Args): Decision =
-        if (tool.readOnly) Decision.Allow else approver.approve(tool, args)
+/** Set when web_search or web_fetch returns real page content into the transcript. */
+class TaintState {
+    @Volatile private var tainted = false
+    fun isTainted(): Boolean = tainted
+    fun mark() { tainted = true }
+    fun reset() { tainted = false }
+}
+
+class PermissionPolicy(
+    private val approver: Approver,
+    /** When true, non-read-only tools skip the prompt unless [taint] is set (untrusted web content in context). */
+    private val alwaysAllow: () -> Boolean = { false },
+    val taint: TaintState = TaintState(),
+) {
+    suspend fun check(tool: Tool, args: Args): Decision {
+        if (tool.readOnly) return Decision.Allow
+        if (alwaysAllow() && !taint.isTainted()) return Decision.Allow
+        return approver.approve(tool, args)
+    }
 }
