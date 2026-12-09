@@ -1001,7 +1001,7 @@ class AppViewModel(
     /** The phone's own sandbox, or the files and shell of the machine this thread lives on. */
     private suspend fun workTools(chat: ChatState, threadId: String): List<Tool> {
         val key = _state.value.apiKey.ifBlank { null }
-        val web = webTools { key }
+        val web = webTools({ key })
         if (chat.workspace == DEVICE_WORKSPACE) {
             return fileTools(Workspace(deps.threads.workspace(threadId))) + web
         }
