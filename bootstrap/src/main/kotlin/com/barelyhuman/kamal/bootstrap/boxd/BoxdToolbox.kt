@@ -17,6 +17,9 @@ private const val OUTPUT_CHARS = 7_500
 private const val CHUNK_CHARS = 60_000
 private const val MAX_COMMAND_B64 = 90_000
 private const val RAW_HEAD_TAIL_BYTES = 20_000
+private const val EMPTY_WORKSPACE_HINT =
+    ". The workspace folder is empty: a new boxd machine starts with none of your project files. Fetch them first with " +
+        "run_command (for example `git clone <repo url> .`; git and gh are installed), or create files with write_file."
 private const val END_TRAP = "trap \"printf '\\n@@END\\n'\" EXIT\n"
 
 /**
@@ -107,6 +110,8 @@ class BoxdToolbox(
         appendLine("ROOT=${q(dir)}")
         appendLine("mkdir -p -- \"\$ROOT\" || { echo '@@RES nodir'; exit 0; }")
         appendLine("ROOT=\$(cd \"\$ROOT\" && pwd -P) || { echo '@@RES nodir'; exit 0; }")
+        // A fresh boxd machine has no project files; say so, so a "does not exist" can tell the model how to get them.
+        appendLine("[ -z \"\$(ls -A -- \"\$ROOT\" 2>/dev/null)\" ] && echo '@@EMPTYWS 1'")
         if (path != null) {
             appendLine("P=\$(printf %s ${q(b64(path))} | base64 -d; echo x); P=\${P%x}")
             appendLine("case \"\$P\" in *\$'\\n'*|*\$'\\r'*) echo '@@RES badpath'; exit 0;; esac")
@@ -116,6 +121,11 @@ class BoxdToolbox(
             appendLine("echo \"@@PATH \$(printf %s \"\$T\" | base64 -w0)\"")
         }
     }
+
+    /** "does not exist", with a pointer when the whole workspace is empty (a new boxd machine has none of your files). */
+    private fun Reply.missing(path: String): ToolException = ToolException(
+        "error: $path does not exist" + if (fields["EMPTYWS"] == "1") EMPTY_WORKSPACE_HINT else "",
+    )
 
     private fun checkPath(path: String): String {
         if (path.isBlank()) throw ToolException("error: path is empty")
@@ -151,7 +161,7 @@ class BoxdToolbox(
         val t = r.resolved(path)
         when (r.res) {
             "dir" -> throw ToolException("error: $path is a directory, use list_dir")
-            "missing" -> throw ToolException("error: $path does not exist")
+            "missing" -> throw r.missing(path)
             "notfile" -> throw ToolException("error: $path is not a regular file")
             "big" -> throw ToolException("error: file is larger than 1 MB; use grep to find the part you need")
             "unreadable" -> throw ToolException("error: $path could not be read (permission denied?)")
@@ -224,7 +234,9 @@ class BoxdToolbox(
         }
     }
 
-    private suspend fun stat(path: String): Triple<String, String, Long> {
+    private data class Stat(val t: String, val kind: String, val size: Long, val emptyWorkspace: Boolean)
+
+    private suspend fun stat(path: String): Stat {
         val r = exec(
             prelude(path) + """
             if [ -d "${'$'}T" ]; then echo '@@KIND dir'; elif [ -e "${'$'}T" ]; then echo '@@KIND file'; else echo '@@KIND none'; fi
@@ -233,7 +245,7 @@ class BoxdToolbox(
             """.trimIndent() + "\n",
         )
         val t = r.resolved(path)
-        return Triple(t, r.fields["KIND"] ?: "none", r.fields["SIZE"]?.toLongOrNull() ?: 0)
+        return Stat(t, r.fields["KIND"] ?: "none", r.fields["SIZE"]?.toLongOrNull() ?: 0, r.fields["EMPTYWS"] == "1")
     }
 
     // ---- tools ----
@@ -298,7 +310,7 @@ class BoxdToolbox(
             )
             r.resolved(raw)
             when (r.res) {
-                "missing" -> throw ToolException("error: $raw does not exist")
+                "missing" -> throw r.missing(raw)
                 "file" -> throw ToolException("error: $raw is a file, use read_file")
                 "unlistable" -> throw ToolException("error: $raw could not be listed (permission denied?)")
             }
@@ -354,7 +366,7 @@ class BoxdToolbox(
                 """.trimIndent() + "\n",
             )
             val t = r.resolved(raw)
-            if (r.res == "missing") throw ToolException("error: $raw does not exist")
+            if (r.res == "missing") throw r.missing(raw)
             val root = rootOf(t, raw)
             val text = String(unb64(r.data), Charsets.UTF_8)
             val hits = mutableListOf<String>()
@@ -422,8 +434,9 @@ class BoxdToolbox(
 
         override suspend fun execute(args: Args): ToolResult {
             val path = checkPath(args.string("path"))
-            val (t0, kind, _) = stat(path)
-            if (kind != "file") throw ToolException("error: $path does not exist")
+            val st = stat(path)
+            val (t0, kind) = st
+            if (kind != "file") throw ToolException("error: $path does not exist" + if (st.emptyWorkspace) EMPTY_WORKSPACE_HINT else "")
             if (t0 !in readPaths) throw ToolException("error: read $path with read_file before editing it")
             val givenOld = args.string("old_string")
             val givenNew = args.string("new_string")

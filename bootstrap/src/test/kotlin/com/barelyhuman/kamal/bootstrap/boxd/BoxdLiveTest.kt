@@ -68,4 +68,19 @@ class BoxdLiveTest {
         }
         assertEquals(6, tools.size)
     }
+
+    @Test fun `a new empty workspace tells the model how to get the project files`() = runBlocking {
+        assumeTrue("set BOXD_LIVE_VM to a machine name to run this", !vm.isNullOrBlank())
+        val thread = "live-empty-" + System.currentTimeMillis()
+        val tools = BoxdToolbox(CliApi(vm!!), vm, "/tmp/kamal-live", thread).tools()
+        try {
+            val e = runCatching { tool(tools, "read_file").run("path" to "agent/src/main/kotlin/com/barelyhuman/kamal/agent/Tool.kt") }.exceptionOrNull()
+            assertTrue(e?.message.orEmpty(), e?.message!!.startsWith("error: agent/src/main/kotlin/com/barelyhuman/kamal/agent/Tool.kt does not exist"))
+            assertTrue(e.message!!.contains("git clone"))
+            // git really is there to do it
+            assertTrue(tool(tools, "run_command").run("command" to "git --version").output.contains("git version"))
+        } finally {
+            CliApi(vm!!).exec(vm, "rm -rf /tmp/kamal-live/$thread")
+        }
+    }
 }
