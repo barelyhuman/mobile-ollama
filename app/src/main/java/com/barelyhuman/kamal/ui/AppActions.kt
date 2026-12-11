@@ -47,6 +47,16 @@ interface AppActions {
     fun cancelDigitalOceanSetup() {}
     /** Leaves the failure view and goes back to choosing a region and size. */
     fun dismissDigitalOceanFailure() {}
+    // boxd
+    fun openBoxd() {}
+    fun closeBoxd() {}
+    fun connectBoxd(key: String) {}
+    fun forgetBoxdKey() {}
+    /** [region] is a BoxdRegion id; [vcpu] picks one of BoxdSize.ALL. */
+    fun createBoxdMachine(name: String, region: String, vcpu: Int) {}
+    fun cancelBoxdSetup() {}
+    fun dismissBoxdFailure() {}
+    fun deleteBoxdOrphan(id: String) {}
     fun dismissCrash() {}
 
     // Diagnostics (sharing and copying need an Activity, so the Activity provides those two)

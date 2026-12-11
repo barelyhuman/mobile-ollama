@@ -52,6 +52,7 @@ class MainActivity : ComponentActivity() {
                             Screen.Chat -> ChatScreen(state, actions)
                             Screen.RemoteSetup -> RemoteSetupScreen(state, actions)
                             Screen.DigitalOceanSetup -> DigitalOceanSetupScreen(state, actions)
+                            Screen.BoxdSetup -> BoxdSetupScreen(state, actions)
                         }
                     }
                 }
