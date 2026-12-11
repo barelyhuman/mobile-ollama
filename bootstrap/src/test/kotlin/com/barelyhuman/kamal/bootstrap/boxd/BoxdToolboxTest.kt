@@ -132,6 +132,28 @@ class BoxdToolboxTest {
         assertTrue(fails("write_file", "path" to "d", "content" to "1").contains("is a directory"))
     }
 
+    @Test fun anEmptyWorkspaceSaysHowToGetFilesWhenSomethingIsMissing() {
+        // A new boxd machine has none of the project's files, so the model asking for one gets told what to do.
+        val path = "agent/src/main/kotlin/Tool.kt"
+        for ((tool, args) in listOf(
+            "read_file" to arrayOf("path" to path),
+            "list_dir" to arrayOf("path" to "agent/src"),
+            "grep" to arrayOf("pattern" to "x", "path" to "agent/src"),
+            "edit_file" to arrayOf("path" to path, "old_string" to "a", "new_string" to "b"),
+        )) {
+            val msg = fails(tool, *args)
+            assertTrue("$tool: $msg", msg.startsWith("error: ") && msg.contains("does not exist"))
+            assertTrue("$tool should explain the empty workspace: $msg", msg.contains("workspace folder is empty") && msg.contains("git clone"))
+        }
+    }
+
+    @Test fun theEmptyWorkspaceHintGoesAwayOnceThereAreFiles() {
+        call("write_file", "path" to "readme.txt", "content" to "hi")
+        val msg = fails("read_file", "path" to "agent/src/Tool.kt")
+        assertEquals("error: agent/src/Tool.kt does not exist", msg)
+        assertEquals("error: agent/src does not exist", fails("list_dir", "path" to "agent/src"))
+    }
+
     @Test fun binaryRejectedAndBigFileRejected() {
         folder.mkdirs()
         File(folder, "bin").writeBytes(byteArrayOf(1, 2, 0, 3))
