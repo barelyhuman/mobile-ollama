@@ -19,6 +19,15 @@ import com.barelyhuman.kamal.bootstrap.SshAuth
 import com.barelyhuman.kamal.bootstrap.SshException
 import com.barelyhuman.kamal.bootstrap.SshTarget
 import com.barelyhuman.kamal.bootstrap.SshKeyMaterial
+import com.barelyhuman.kamal.bootstrap.boxd.BoxdApi
+import com.barelyhuman.kamal.bootstrap.boxd.BoxdException
+import com.barelyhuman.kamal.bootstrap.boxd.BoxdExec
+import com.barelyhuman.kamal.bootstrap.boxd.BoxdMachine
+import com.barelyhuman.kamal.bootstrap.boxd.BoxdMachineSetup
+import com.barelyhuman.kamal.bootstrap.boxd.BoxdRegion
+import com.barelyhuman.kamal.bootstrap.boxd.BoxdSize
+import com.barelyhuman.kamal.bootstrap.boxd.BoxdStatus
+import com.barelyhuman.kamal.bootstrap.boxd.BoxdTimeouts
 import com.barelyhuman.kamal.bootstrap.digitalocean.DigitalOceanApi
 import com.barelyhuman.kamal.bootstrap.digitalocean.DigitalOceanException
 import com.barelyhuman.kamal.bootstrap.digitalocean.DoDroplet
@@ -93,6 +102,14 @@ class AppViewModelTest {
     /** When set, listing models fails with this message. */
     private var modelsError: String? = null
     private val digitalOcean = FakeDigitalOcean()
+    private val boxdApi = FakeBoxdApi()
+    private val boxdOrphans = com.barelyhuman.kamal.data.InMemoryBoxdOrphanStore()
+    /** (machine, root, thread) for each boxd toolbox the app asked for. */
+    private val boxdToolCalls = java.util.Collections.synchronizedList(mutableListOf<Triple<String, String, String>>())
+    private val boxdClients = java.util.Collections.synchronizedList(mutableListOf<BoxdRegion>())
+    private var boxdToolsHook: List<com.barelyhuman.kamal.agent.Tool> = emptyList()
+    private var boxdNow = 10_000_000L
+    private var forbiddenRunsCalled = false
     private val doLogin = SshKeyMaterial.generate(2048)
     private val doHost = SshKeyMaterial.generate(2048)
     private var doMachine: RemoteShell? = null
@@ -122,6 +139,11 @@ class AppViewModelTest {
             remoteRuns = { env, token -> runsHook(env, token) },
             log = appLog,
             orphans = orphans,
+            boxd = { _, region -> boxdClients += region; boxdApi },
+            boxdSetup = { api, onUndeleted -> BoxdMachineSetup(api, BoxdTimeouts(startMs = 60_000, pollMs = 1, execMs = 5_000), sleep = { yield() }, onUndeleted = onUndeleted, deleteBackoffMs = 0) },
+            boxdTools = { _, id, root, thread -> boxdToolCalls += Triple(id, root, thread); boxdToolsHook },
+            boxdOrphans = boxdOrphans,
+            now = { boxdNow },
             crashReport = { crashText },
             clearCrashReport = { crashText = null },
             digitalOcean = { token -> digitalOcean.also { it.tokens += token } },
@@ -1362,6 +1384,469 @@ class AppViewModelTest {
         assertTrue(digitalOcean.deleted.isEmpty())
     }
 
+    // ---------- boxd ----------
+
+    private val boxdKey = "bxd_" + "k".repeat(30)
+    private fun assertNoKeyLeak(vm: AppViewModel) {
+        val seen = appLog.exportText("h") + vm.state.value.toString()
+        assertFalse("the boxd key leaked", seen.contains(boxdKey))
+    }
+
+    private fun boxdEnvironment(region: String = "nyc", apiUrl: String = "") = RemoteEnvironment(
+        id = "bx1", name = "bx box", url = "https://bx.boxd.sh", certSha256 = "", provider = RemoteEnvironment.BOXD,
+        providerId = "m-1", region = region, workspaceRoot = "/home/boxd/kamal", apiUrl = apiUrl,
+    ).also { environments.save(it) }
+
+    @Test fun `boxd key is validated, saved, and regions come home first`() = runTest {
+        val vm = newVm()
+        vm.openBoxd()
+        assertFalse(vm.state.value.boxd.hasSavedKey)
+        vm.connectBoxd("  ")
+        assertTrue(vm.state.value.boxd.error!!.contains("Paste"))
+        vm.connectBoxd(" $boxdKey ")
+        awaitUntil("connected") { vm.state.value.boxd.connected }
+        assertEquals(listOf("fra", "nyc"), vm.state.value.boxd.regions.map { it.id })
+        assertEquals(boxdKey, secrets.get(RemoteEnvironment.BOXD_KEY_SECRET))
+        assertTrue(newVm().state.value.boxd.hasSavedKey)
+        vm.forgetBoxdKey()
+        assertNull(secrets.get(RemoteEnvironment.BOXD_KEY_SECRET))
+    }
+
+    @Test fun `a bad boxd key is not saved`() = runTest {
+        boxdApi.whoamiError = BoxdException("boxd did not accept that key.", BoxdStatus.UNAUTHENTICATED)
+        val vm = newVm()
+        vm.openBoxd()
+        vm.connectBoxd("wrong")
+        awaitUntil("error") { vm.state.value.boxd.error != null }
+        assertFalse(vm.state.value.boxd.connected)
+        assertTrue(vm.state.value.boxd.error!!.contains("did not accept"))
+        assertNull(secrets.get(RemoteEnvironment.BOXD_KEY_SECRET))
+    }
+
+    private suspend fun TestScope.connectedBoxd(): AppViewModel {
+        val vm = newVm()
+        vm.openBoxd()
+        vm.connectBoxd(boxdKey)
+        awaitUntil("connected") { vm.state.value.boxd.connected }
+        return vm
+    }
+
+    @Test fun `creating a boxd machine saves it with its region and needs no token`() = runTest {
+        val vm = connectedBoxd()
+        vm.createBoxdMachine("My Box!", "nyc", 2)
+        awaitUntil("finished") { vm.state.value.boxd.finished }
+        val env = environments.list().single()
+        assertTrue(env.isBoxd)
+        assertEquals("m-1", env.providerId)
+        assertEquals("nyc", env.region)
+        assertEquals("/home/boxd/kamal", env.workspaceRoot)
+        assertEquals("", env.certSha256)
+        assertEquals("My Box!", env.name)
+        assertEquals("my-box", boxdApi.createdName)
+        assertEquals(2, boxdApi.createdSize!!.vcpu)
+        assertEquals("nyc", boxdClients.last().id)
+        assertNull(secrets.get(env.tokenSecretName))
+        assertEquals(listOf(env), vm.state.value.environments)
+    }
+
+    @Test fun `an unknown boxd region is refused before anything is created`() = runTest {
+        val vm = connectedBoxd()
+        vm.createBoxdMachine("box", "mars", 1)
+        assertTrue(vm.state.value.boxd.error!!.contains("mars"))
+        assertNull(boxdApi.createdName)
+        assertFalse(vm.state.value.boxd.creating)
+    }
+
+    @Test fun `a failed boxd setup that cannot delete the machine leaves an orphan`() = runTest {
+        boxdApi.execError = BoxdException("exec broke", BoxdStatus.INTERNAL)
+        boxdApi.destroyError = BoxdException("cannot destroy", BoxdStatus.UNAVAILABLE)
+        val vm = connectedBoxd()
+        vm.createBoxdMachine("box", "fra", 1)
+        awaitUntil("failed") { vm.state.value.boxd.failed }
+        assertTrue(vm.state.value.boxd.error!!.contains("m-1"))
+        assertTrue(environments.list().isEmpty())
+        assertEquals(listOf(com.barelyhuman.kamal.data.BoxdOrphan("m-1", "fra", "https://boxd.sh:9443")), boxdOrphans.list())
+        assertEquals(boxdOrphans.list(), vm.state.value.orphanBoxd)
+        assertEquals(boxdOrphans.list(), newVm().state.value.orphanBoxd)
+
+        boxdApi.destroyError = null
+        vm.deleteBoxdOrphan("m-1")
+        awaitUntil("orphan gone") { vm.state.value.orphanBoxd.isEmpty() }
+        assertTrue(boxdOrphans.list().isEmpty())
+        assertEquals(listOf("m-1"), boxdApi.destroyed.takeLast(1))
+        assertEquals("fra", boxdClients.last().id)
+        vm.dismissBoxdFailure()
+        assertFalse(vm.state.value.boxd.failed)
+    }
+
+    @Test fun `deleting an orphan without the key explains how to fix it`() = runTest {
+        boxdOrphans.add(com.barelyhuman.kamal.data.BoxdOrphan("m-9", "nyc"))
+        val vm = newVm()
+        vm.deleteBoxdOrphan("m-9")
+        assertTrue(vm.state.value.environmentMessage!!.contains("boxd key"))
+        assertEquals(1, boxdOrphans.list().size)
+    }
+
+    @Test fun `a failed boxd delete keeps the machine listed and says it may still bill`() = runTest {
+        val env = boxdEnvironment()
+        secrets.put(RemoteEnvironment.BOXD_KEY_SECRET, boxdKey)
+        boxdApi.destroyError = BoxdException("boxd is down")
+        val vm = newVm()
+        vm.deleteMachine(env.id)
+        awaitUntil("message") { vm.state.value.environmentMessage?.contains("not deleted") == true }
+        assertTrue(vm.state.value.environmentMessage!!.contains("still be billing"))
+        assertEquals(listOf(env), environments.list())
+    }
+
+    @Test fun `deleting a boxd machine without the key changes nothing, and removing it warns about billing`() = runTest {
+        val env = boxdEnvironment()
+        val vm = newVm()
+        vm.deleteMachine(env.id)
+        assertTrue(vm.state.value.environmentMessage!!.contains("boxd key"))
+        assertEquals(listOf(env), environments.list())
+        vm.removeEnvironment(env.id)
+        assertTrue(vm.state.value.environmentMessage!!.contains("may still be billing"))
+        assertTrue(environments.list().isEmpty())
+    }
+
+    @Test fun `testing a boxd machine reports reachable or unreachable`() = runTest {
+        val env = boxdEnvironment()
+        secrets.put(RemoteEnvironment.BOXD_KEY_SECRET, boxdKey)
+        val vm = newVm()
+        vm.testEnvironment(env.id)
+        awaitUntil("reachable") { vm.state.value.environmentMessage?.endsWith("reachable") == true }
+        boxdApi.execError = BoxdException("no route")
+        vm.testEnvironment(env.id)
+        awaitUntil("unreachable") { vm.state.value.environmentMessage?.contains("unreachable: no route") == true }
+    }
+
+    @Test fun `a boxd thread without the key fails clearly`() = runTest {
+        val env = boxdEnvironment()
+        val vm = newVm()
+        vm.newThread(); vm.chooseWorkspace("remote:${env.id}")
+        scripts += listOf(Message.assistant("never"))
+        vm.send("hi")
+        awaitUntil("error") { vm.state.value.error != null }
+        assertTrue(vm.state.value.error!!, vm.state.value.error!!.contains("boxd key"))
+    }
+
+    @Test fun `cancelling boxd setup during the wait destroys the machine from cleanup`() = runTest {
+        boxdApi.machinePolls = Int.MAX_VALUE // never becomes running
+        val vm = connectedBoxd()
+        vm.createBoxdMachine("box", "fra", 1)
+        awaitUntil("waiting for the machine") { boxdApi.polls >= 2 }
+        boxdApi.event("cancel")
+        vm.cancelBoxdSetup()
+        awaitUntil("failed") { vm.state.value.boxd.failed }
+        assertTrue(vm.state.value.boxd.error!!.contains("Cancelled"))
+        assertEquals(listOf("create", "cancel", "destroy"), boxdApi.events.filter { it in setOf("create", "cancel", "destroy", "clear") })
+        assertEquals(listOf("m-1"), boxdApi.destroyed)
+        assertTrue(environments.list().isEmpty())
+        assertTrue("known outcome, so no marker", boxdOrphans.pending().isEmpty())
+        assertNoKeyLeak(vm)
+    }
+
+    @Test fun `a double tap on create starts one machine`() = runTest {
+        boxdApi.machinePolls = Int.MAX_VALUE
+        val vm = connectedBoxd()
+        vm.createBoxdMachine("box", "fra", 1)
+        assertTrue("claimed at once", vm.state.value.boxd.creating)
+        vm.createBoxdMachine("box", "fra", 1)
+        awaitUntil("waiting") { boxdApi.polls >= 2 }
+        assertEquals(1, boxdApi.createCalls)
+        vm.cancelBoxdSetup()
+        awaitUntil("failed") { vm.state.value.boxd.failed }
+        assertFalse(vm.state.value.boxd.creating)
+        vm.dismissBoxdFailure()
+        boxdApi.machinePolls = 1
+        vm.createBoxdMachine("box", "fra", 1) // after it ended, another create is allowed
+        awaitUntil("finished") { vm.state.value.boxd.finished }
+        assertEquals(2, boxdApi.createCalls)
+    }
+
+    @Test fun `open, close and forget do not reset a running create`() = runTest {
+        boxdApi.machinePolls = Int.MAX_VALUE
+        val vm = connectedBoxd()
+        vm.createBoxdMachine("box", "fra", 1)
+        awaitUntil("waiting") { boxdApi.polls >= 2 }
+        vm.openBoxd()
+        vm.forgetBoxdKey()
+        vm.connectBoxd("other")
+        assertEquals(boxdKey, secrets.get(RemoteEnvironment.BOXD_KEY_SECRET))
+        assertTrue(vm.state.value.boxd.creating)
+        assertTrue(vm.state.value.boxd.log.size > 1)
+        vm.closeBoxd()
+        assertEquals(Screen.Settings, vm.state.value.screen)
+        assertTrue(vm.state.value.boxd.creating)
+        vm.cancelBoxdSetup()
+        awaitUntil("failed") { vm.state.value.boxd.failed }
+        assertEquals(listOf("m-1"), boxdApi.destroyed)
+    }
+
+    @Test fun `forgetting the key during a check means it is never saved`() = runTest {
+        boxdApi.whoamiGate = kotlinx.coroutines.CompletableDeferred()
+        val vm = newVm()
+        vm.openBoxd()
+        vm.connectBoxd(boxdKey)
+        awaitUntil("asked") { boxdApi.whoamiCalls >= 1 }
+        vm.forgetBoxdKey()
+        boxdApi.whoamiGate!!.complete(Unit)
+        withContext(Dispatchers.Default) { delay(200) }
+        assertNull(secrets.get(RemoteEnvironment.BOXD_KEY_SECRET))
+        assertFalse(vm.state.value.boxd.connected)
+        assertFalse(vm.state.value.boxd.hasSavedKey)
+    }
+
+    @Test fun `two connects do not interleave, the later key wins`() = runTest {
+        boxdApi.whoamiGate = kotlinx.coroutines.CompletableDeferred()
+        val vm = newVm()
+        vm.openBoxd()
+        vm.connectBoxd("key-a")
+        awaitUntil("asked") { boxdApi.whoamiCalls >= 1 }
+        vm.connectBoxd("key-b")
+        boxdApi.whoamiGate!!.complete(Unit)
+        awaitUntil("connected") { vm.state.value.boxd.connected }
+        withContext(Dispatchers.Default) { delay(100) }
+        assertEquals("key-b", secrets.get(RemoteEnvironment.BOXD_KEY_SECRET))
+    }
+
+    @Test fun `a failed check keeps an already saved key`() = runTest {
+        secrets.put(RemoteEnvironment.BOXD_KEY_SECRET, boxdKey)
+        boxdApi.whoamiError = BoxdException("boxd is down", BoxdStatus.UNAVAILABLE)
+        val vm = newVm()
+        vm.openBoxd()
+        awaitUntil("error") { vm.state.value.boxd.error != null }
+        assertTrue(vm.state.value.boxd.hasSavedKey)
+        assertFalse(vm.state.value.boxd.connected)
+        assertEquals(boxdKey, secrets.get(RemoteEnvironment.BOXD_KEY_SECRET))
+    }
+
+    @Test fun `a region outside the defaults keeps its endpoint with the machine and is used after a restart`() = runTest {
+        val sin = BoxdRegion("sin", "Singapore", "https://sin.boxd.sh:9443")
+        boxdApi.regionList = listOf(BoxdRegion.FRANKFURT, sin)
+        val vm = connectedBoxd()
+        vm.createBoxdMachine("far", "sin", 1)
+        awaitUntil("finished") { vm.state.value.boxd.finished }
+        val env = environments.list().single()
+        assertEquals("https://sin.boxd.sh:9443", env.apiUrl)
+        assertEquals("sin", boxdClients.last().id)
+
+        val restarted = newVm() // regions are not loaded any more
+        restarted.testEnvironment(env.id)
+        awaitUntil("reachable") { restarted.state.value.environmentMessage?.endsWith("reachable") == true }
+        assertEquals("https://sin.boxd.sh:9443", boxdClients.last().apiUrl)
+        restarted.deleteMachine(env.id)
+        awaitUntil("removed") { restarted.state.value.environments.isEmpty() }
+        assertEquals("https://sin.boxd.sh:9443", boxdClients.last().apiUrl)
+    }
+
+    @Test fun `an environment with an unknown region is never sent to an invented endpoint`() = runTest {
+        val env = boxdEnvironment(region = "xyz")
+        secrets.put(RemoteEnvironment.BOXD_KEY_SECRET, boxdKey)
+        val vm = newVm()
+        vm.deleteMachine(env.id)
+        assertTrue(vm.state.value.environmentMessage!!, vm.state.value.environmentMessage!!.contains("Connect your boxd key again"))
+        assertEquals(listOf(env), environments.list())
+        vm.testEnvironment(env.id)
+        assertTrue(vm.state.value.environmentMessage!!.contains("unreachable"))
+        assertTrue(boxdClients.isEmpty())
+        assertTrue(boxdApi.destroyed.isEmpty())
+    }
+
+    @Test fun `an orphan with an unknown region says what to do and stays listed`() = runTest {
+        boxdOrphans.add(com.barelyhuman.kamal.data.BoxdOrphan("m-9", "xyz"))
+        secrets.put(RemoteEnvironment.BOXD_KEY_SECRET, boxdKey)
+        val vm = newVm()
+        vm.deleteBoxdOrphan("m-9")
+        assertTrue(vm.state.value.environmentMessage!!.contains("Connect your boxd key again"))
+        assertEquals(1, boxdOrphans.list().size)
+        assertTrue(boxdClients.isEmpty())
+    }
+
+    @Test fun `an orphan with a stored endpoint is deleted there`() = runTest {
+        boxdOrphans.add(com.barelyhuman.kamal.data.BoxdOrphan("m-9", "xyz", "https://xyz.boxd.sh:9443"))
+        secrets.put(RemoteEnvironment.BOXD_KEY_SECRET, boxdKey)
+        val vm = newVm()
+        vm.deleteBoxdOrphan("m-9")
+        awaitUntil("gone") { vm.state.value.orphanBoxd.isEmpty() }
+        assertEquals("https://xyz.boxd.sh:9443", boxdClients.last().apiUrl)
+    }
+
+    @Test fun `a machine boxd no longer knows counts as deleted, for machines and orphans`() = runTest {
+        val env = boxdEnvironment()
+        secrets.put(RemoteEnvironment.BOXD_KEY_SECRET, boxdKey)
+        boxdOrphans.add(com.barelyhuman.kamal.data.BoxdOrphan("m-9", "fra"))
+        boxdApi.destroyError = BoxdException("no such machine", BoxdStatus.NOT_FOUND)
+        val vm = newVm()
+        vm.deleteMachine(env.id)
+        awaitUntil("removed") { vm.state.value.environments.isEmpty() }
+        assertTrue(vm.state.value.environmentMessage!!.contains("will not be billed"))
+        vm.deleteBoxdOrphan("m-9")
+        awaitUntil("orphan gone") { vm.state.value.orphanBoxd.isEmpty() }
+        assertTrue(boxdOrphans.list().isEmpty())
+    }
+
+    @Test fun `deleting a boxd machine destroys it in its own region`() = runTest {
+        val env = boxdEnvironment("nyc")
+        secrets.put(RemoteEnvironment.BOXD_KEY_SECRET, boxdKey)
+        val vm = newVm()
+        vm.deleteMachine(env.id)
+        awaitUntil("removed") { vm.state.value.environments.isEmpty() }
+        assertEquals(listOf("m-1"), boxdApi.destroyed)
+        assertEquals("nyc", boxdClients.last().id)
+        assertTrue(vm.state.value.environmentMessage!!.contains("will not be billed"))
+        assertNoKeyLeak(vm)
+    }
+
+    @Test fun `a double tap on delete sends one destroy`() = runTest {
+        val env = boxdEnvironment()
+        secrets.put(RemoteEnvironment.BOXD_KEY_SECRET, boxdKey)
+        boxdApi.destroyGate = kotlinx.coroutines.CompletableDeferred()
+        val vm = newVm()
+        vm.deleteMachine(env.id)
+        vm.deleteMachine(env.id)
+        awaitUntil("destroy asked") { boxdApi.destroyed.isNotEmpty() }
+        boxdApi.destroyGate!!.complete(Unit)
+        awaitUntil("removed") { vm.state.value.environments.isEmpty() }
+        assertEquals(1, boxdApi.destroyed.size)
+        assertTrue(vm.state.value.environmentMessage!!.contains("will not be billed"))
+    }
+
+    @Test fun `a double tap on orphan delete sends one destroy`() = runTest {
+        boxdOrphans.add(com.barelyhuman.kamal.data.BoxdOrphan("m-9", "fra"))
+        secrets.put(RemoteEnvironment.BOXD_KEY_SECRET, boxdKey)
+        boxdApi.destroyGate = kotlinx.coroutines.CompletableDeferred()
+        val vm = newVm()
+        vm.deleteBoxdOrphan("m-9")
+        vm.deleteBoxdOrphan("m-9")
+        awaitUntil("destroy asked") { boxdApi.destroyed.isNotEmpty() }
+        boxdApi.destroyGate!!.complete(Unit)
+        awaitUntil("gone") { vm.state.value.orphanBoxd.isEmpty() }
+        assertEquals(1, boxdApi.destroyed.size)
+    }
+
+    @Test fun `deleting a boxd machine ends a run that is using it`() = runTest {
+        val env = boxdEnvironment()
+        secrets.put(RemoteEnvironment.BOXD_KEY_SECRET, boxdKey)
+        val hang = object : com.barelyhuman.kamal.agent.Tool {
+            override val name = "hang"
+            override val description = "never returns"
+            override val params = emptyList<com.barelyhuman.kamal.agent.Param>()
+            override val readOnly = true
+            override suspend fun execute(args: com.barelyhuman.kamal.agent.Args): com.barelyhuman.kamal.agent.ToolResult {
+                kotlinx.coroutines.awaitCancellation()
+            }
+        }
+        boxdToolsHook = listOf(hang)
+        val vm = newVm()
+        vm.newThread(); vm.chooseWorkspace("remote:${env.id}")
+        val id = vm.state.value.chat!!.threadId
+        scripts += listOf(callMessage(toolCall("hang")), Message.assistant("never"))
+        vm.send("go")
+        awaitUntil("running the tool") { vm.state.value.running && boxdToolCalls.isNotEmpty() }
+        vm.deleteMachine(env.id)
+        awaitUntil("run ended") { !vm.state.value.running && threads.meta(id)!!.runState != RunState.Running }
+        assertEquals(RunState.Stopped, threads.meta(id)!!.runState)
+        assertTrue(environments.list().isEmpty())
+    }
+
+    @Test fun `testing a boxd machine whose command fails reports unreachable`() = runTest {
+        val env = boxdEnvironment()
+        secrets.put(RemoteEnvironment.BOXD_KEY_SECRET, boxdKey)
+        boxdApi.execExit = 7
+        val vm = newVm()
+        vm.testEnvironment(env.id)
+        awaitUntil("unreachable") { vm.state.value.environmentMessage?.contains("unreachable (the test command exited 7)") == true }
+    }
+
+    @Test fun `a thread on a boxd machine gets boxd tools, runs on the phone and needs no token`() = runTest {
+        val env = boxdEnvironment("nyc")
+        secrets.put(RemoteEnvironment.BOXD_KEY_SECRET, boxdKey)
+        runsHook = { _, _ -> forbiddenRunsCalled = true; throw AssertionError("a boxd machine hosts no runs") }
+        toolboxHook = { _, _, _ -> forbiddenRunsCalled = true; throw AssertionError("a boxd machine has no runner") }
+        val vm = newVm()
+        vm.newThread(); vm.chooseWorkspace("remote:${env.id}")
+        val id = vm.state.value.chat!!.threadId
+        assertEquals("bx box", vm.state.value.chat!!.workspaceLabel)
+        scripts += listOf(Message.assistant("hello from the phone"))
+        vm.send("hi")
+        awaitUntil("finish") { !vm.state.value.running && vm.state.value.chat!!.items.any { it is ChatItem.Assistant } }
+        assertEquals(listOf(Triple("m-1", "/home/boxd/kamal", id)), boxdToolCalls.toList())
+        assertEquals("nyc", boxdClients.last().id)
+        assertNull(vm.state.value.error)
+        assertFalse(forbiddenRunsCalled)
+        assertEquals(RunState.Idle, threads.meta(id)!!.runState)
+        assertNoKeyLeak(vm)
+    }
+
+    @Test fun `a boxd thread that was running when the app died is marked interrupted, not followed`() = runTest {
+        val env = boxdEnvironment()
+        secrets.put(RemoteEnvironment.BOXD_KEY_SECRET, boxdKey)
+        runsHook = { _, _ -> forbiddenRunsCalled = true; throw AssertionError("must not follow a boxd thread") }
+        toolboxHook = { _, _, _ -> forbiddenRunsCalled = true; throw AssertionError("must not use a runner") }
+        val meta = threads.create("m", "https://ollama.com", "t", "remote:${env.id}")
+        threads.setRun(meta.id, RunState.Running)
+        val vm = newVm()
+        advanceUntilIdle()
+        assertEquals(RunState.Interrupted, threads.meta(meta.id)!!.runState)
+        vm.openThread(meta.id) // opening an interrupted thread would reattach a runner thread; a boxd one must not
+        advanceUntilIdle()
+        withContext(Dispatchers.Default) { delay(100) }
+        assertFalse(forbiddenRunsCalled)
+        assertTrue(boxdToolCalls.isEmpty())
+        assertTrue(vm.state.value.environments.single().isBoxd)
+    }
+
+    // pending-create markers
+
+    @Test fun `a create whose outcome is unknown leaves a marker that warns after a restart`() = runTest {
+        boxdApi.createError = BoxdException("the connection dropped", BoxdStatus.UNAVAILABLE)
+        val vm = connectedBoxd()
+        vm.createBoxdMachine("lost one", "fra", 1)
+        awaitUntil("failed") { vm.state.value.boxd.failed }
+        assertEquals(1, boxdOrphans.pending().size)
+        assertTrue(vm.state.value.boxd.warning!!.contains("lost-one"))
+        val restarted = newVm()
+        assertTrue(restarted.state.value.boxd.warning!!.contains("lost-one"))
+        assertTrue(restarted.state.value.boxd.warning!!.contains("30 minutes"))
+        assertTrue(restarted.state.value.orphanBoxd.isEmpty())
+        restarted.openBoxd()
+        assertTrue(restarted.state.value.boxd.warning!!.contains("lost-one"))
+    }
+
+    @Test fun `a marker older than 35 minutes is dropped at startup`() = runTest {
+        boxdApi.createError = BoxdException("the connection dropped", BoxdStatus.UNAVAILABLE)
+        val vm = connectedBoxd()
+        vm.createBoxdMachine("lost", "fra", 1)
+        awaitUntil("failed") { vm.state.value.boxd.failed }
+        boxdNow += 34 * 60_000L
+        assertNotNull(newVm().state.value.boxd.warning)
+        boxdNow += 2 * 60_000L
+        assertNull(newVm().state.value.boxd.warning)
+        assertTrue(boxdOrphans.pending().isEmpty())
+    }
+
+    @Test fun `markers are cleared on success, on a definitive refusal and after a confirmed cleanup`() = runTest {
+        val vm = connectedBoxd()
+        vm.createBoxdMachine("one", "fra", 1)
+        awaitUntil("finished") { vm.state.value.boxd.finished }
+        assertTrue(boxdOrphans.pending().isEmpty())
+
+        vm.dismissBoxdFailure()
+        boxdApi.createError = BoxdException("no quota", BoxdStatus.RESOURCE_EXHAUSTED)
+        vm.createBoxdMachine("two", "fra", 1)
+        awaitUntil("refused") { vm.state.value.boxd.failed }
+        assertTrue(boxdOrphans.pending().isEmpty())
+        assertNull(vm.state.value.boxd.warning)
+
+        vm.dismissBoxdFailure()
+        boxdApi.createError = null
+        boxdApi.execError = BoxdException("exec broke", BoxdStatus.INTERNAL)
+        vm.createBoxdMachine("three", "fra", 1)
+        awaitUntil("cleaned") { vm.state.value.boxd.failed && vm.state.value.boxd.error!!.contains("deleted again") }
+        assertTrue(boxdOrphans.pending().isEmpty())
+    }
+
     @Test fun `deleting an ordinary machine only removes it from the app`() = runTest {
         val env = startRunner("Own box")
         val vm = newVm()
@@ -1400,5 +1885,56 @@ private class FakeDigitalOcean : DigitalOceanApi {
     override suspend fun deleteDroplet(id: Long) {
         deleted += id
         deleteError?.let { throw it }
+    }
+}
+private class FakeBoxdApi : BoxdApi {
+    var whoamiError: BoxdException? = null
+    var whoamiGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+    @Volatile var whoamiCalls = 0
+    var regionList: List<BoxdRegion> = listOf(BoxdRegion.NEW_YORK, BoxdRegion.FRANKFURT)
+    var createError: BoxdException? = null
+    var execError: BoxdException? = null
+    var execExit = 0
+    var destroyError: BoxdException? = null
+    var destroyGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+    var machinePolls = 1
+    @Volatile var createdName: String? = null
+    @Volatile var createdSize: BoxdSize? = null
+    @Volatile var createCalls = 0
+    val destroyed = java.util.Collections.synchronizedList(mutableListOf<String>())
+    val events = java.util.Collections.synchronizedList(mutableListOf<String>())
+    @Volatile var polls = 0
+
+    fun event(e: String) { events += e }
+
+    override suspend fun whoami(): String {
+        whoamiCalls++
+        whoamiGate?.await()
+        whoamiError?.let { throw it }
+        return "user-1"
+    }
+    override suspend fun regions(): List<BoxdRegion> = regionList
+    override suspend fun createMachine(name: String, size: BoxdSize, deleteAfterSecs: Long?): BoxdMachine {
+        createCalls++
+        createError?.let { throw it }
+        createdName = name; createdSize = size
+        events += "create"
+        return BoxdMachine("m-1", name, "starting", "boxd.sh", size.vcpu, 0)
+    }
+    override suspend fun machine(id: String): BoxdMachine {
+        polls++
+        events += "poll"
+        return BoxdMachine(id, createdName ?: "box", if (polls >= machinePolls) "running" else "starting", "boxd.sh", 1, 0)
+    }
+    override suspend fun exec(id: String, command: String): BoxdExec {
+        execError?.let { throw it }
+        return if (execExit == 0) BoxdExec("ok\n", 0) else BoxdExec("", execExit)
+    }
+    override suspend fun clearDeleteAfter(id: String) { events += "clear" }
+    override suspend fun destroyMachine(id: String) {
+        destroyed += id
+        events += "destroy"
+        destroyGate?.await()
+        destroyError?.let { throw it }
     }
 }

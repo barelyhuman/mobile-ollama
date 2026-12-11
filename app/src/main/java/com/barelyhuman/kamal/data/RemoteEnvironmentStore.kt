@@ -18,12 +18,23 @@ data class RemoteEnvironment(
     /** The provider's id for the machine, e.g. the droplet id. */
     val providerId: String? = null,
     val monthlyUsd: Double? = null,
+    /** boxd only: the region id the machine lives in ("fra", "nyc"). Calls about it must go to that region's endpoint. */
+    val region: String? = null,
+    /** boxd only: the absolute folder on the machine where this app's threads work. */
+    val workspaceRoot: String? = null,
+    /** boxd only: the region's API endpoint, kept so later calls never have to guess it. */
+    val apiUrl: String = "",
 ) {
     val tokenSecretName: String get() = "remote-token:$id"
     val isDigitalOcean: Boolean get() = provider == DIGITALOCEAN && providerId != null
+    /** A boxd machine: no runner, no token and no certificate; the app drives it through boxd's exec API. */
+    val isBoxd: Boolean get() = provider == BOXD && providerId != null
 
     companion object {
         const val DIGITALOCEAN = "digitalocean"
+        const val BOXD = "boxd"
+        /** The boxd API key (bxd_...), stored encrypted like any other key. */
+        const val BOXD_KEY_SECRET = "boxd-api-key"
         /** The account token used to create and delete machines. Stored encrypted like any other key. */
         const val DIGITALOCEAN_TOKEN_SECRET = "digitalocean-token"
     }

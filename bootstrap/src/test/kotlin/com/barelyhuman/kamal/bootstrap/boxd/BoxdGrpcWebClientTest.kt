@@ -77,6 +77,18 @@ class BoxdGrpcWebClientTest {
         assertEquals("hi there", r.output); assertEquals(3, r.exitCode)
     }
 
+    @Test fun execHasItsOwnLongerTimeoutThanOtherCalls() = runBlocking {
+        val slow = ok(Proto.Writer().bytes(1, "done".toByteArray()).varint(6, 0).bytes()).setHeadersDelay(1200, java.util.concurrent.TimeUnit.MILLISECONDS)
+        server.enqueue(token()); server.enqueue(slow)
+        assertEquals("done", BoxdGrpcWebClient("bxd_secret", base, base, nowSecs = { now }, execTimeoutMs = 10_000).exec("vm", "x").output)
+        // and the Exec limit really is the one that applies
+        server.enqueue(token()); server.enqueue(ok(Proto.Writer().bytes(1, "late".toByteArray()).bytes()).setHeadersDelay(3000, java.util.concurrent.TimeUnit.MILLISECONDS))
+        try {
+            BoxdGrpcWebClient("bxd_secret", base, base, nowSecs = { now }, execTimeoutMs = 400).exec("vm", "x")
+            fail("expected a timeout")
+        } catch (e: BoxdException) { /* timed out as configured */ }
+    }
+
     @Test fun destroyTreatsNotFoundAsDone() = runBlocking {
         server.enqueue(token()); server.enqueue(MockResponse().setHeader("grpc-status", "5"))
         client().destroyMachine("gone")

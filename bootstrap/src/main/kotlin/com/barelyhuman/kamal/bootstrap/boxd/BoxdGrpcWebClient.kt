@@ -34,8 +34,14 @@ class BoxdGrpcWebClient(
     private val nowSecs: () -> Long = { System.currentTimeMillis() / 1000 },
     /** Account, org and region calls always go to the home region, whichever region machines are in. */
     private val homeUrl: String = BoxdRegion.FRANKFURT.apiUrl.takeIf { apiUrl == BoxdRegion.FRANKFURT.apiUrl || apiUrl == BoxdRegion.NEW_YORK.apiUrl } ?: apiUrl,
+    /**
+     * Exec runs the agent's commands, which may take up to 10 minutes (the run_command limit) plus startup and
+     * output transfer; every other call stays at 150 s.
+     */
+    execTimeoutMs: Long = 12 * 60_000L,
 ) : BoxdApi {
     private val http = http.newBuilder().callTimeout(150, TimeUnit.SECONDS).build()
+    private val execHttp = http.newBuilder().callTimeout(execTimeoutMs, TimeUnit.MILLISECONDS).readTimeout(execTimeoutMs, TimeUnit.MILLISECONDS).build()
     private val lock = Mutex()
     private var jwt: String? = null
     private var jwtExpires = 0L
@@ -124,7 +130,7 @@ class BoxdGrpcWebClient(
             .post(body.toRequestBody(GRPC_WEB.toMediaType())).build()
         val (frames, status, message2) = withContext(Dispatchers.IO) {
             try {
-                http.newCall(request).execute().use { resp ->
+                (if (method == "Exec") execHttp else http).newCall(request).execute().use { resp ->
                     val bytes = resp.body?.bytes() ?: ByteArray(0)
                     var status = resp.header("grpc-status")?.toIntOrNull()
                     var truncated = false

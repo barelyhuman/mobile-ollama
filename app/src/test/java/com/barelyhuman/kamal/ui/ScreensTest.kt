@@ -1,5 +1,13 @@
 package com.barelyhuman.kamal.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasScrollAction
@@ -26,8 +34,10 @@ import com.barelyhuman.kamal.agent.ChatItem
 import com.barelyhuman.kamal.agent.ToolStatus
 import com.barelyhuman.kamal.agent.thread.ThreadMeta
 import com.barelyhuman.kamal.bootstrap.SshAuth
+import com.barelyhuman.kamal.bootstrap.boxd.BoxdRegion
 import com.barelyhuman.kamal.bootstrap.digitalocean.DoRegion
 import com.barelyhuman.kamal.bootstrap.digitalocean.DoSize
+import com.barelyhuman.kamal.data.BoxdOrphan
 import com.barelyhuman.kamal.data.RemoteEnvironment
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -69,6 +79,13 @@ private class Recorder : AppActions {
     override fun clearLog() { calls += "clearLog" }
     override fun cancelDigitalOceanSetup() { calls += "cancelDo" }
     override fun createDigitalOceanMachine(name: String, region: String, size: String) { created = Triple(name, region, size) }
+    override fun openBoxd() { calls += "openBoxd" }
+    override fun connectBoxd(key: String) { calls += "connectBoxd:$key" }
+    override fun createBoxdMachine(name: String, region: String, vcpu: Int) { calls += "createBoxd:$name:$region:$vcpu" }
+    override fun cancelBoxdSetup() { calls += "cancelBoxd" }
+    override fun dismissBoxdFailure() { calls += "dismissBoxdFailure" }
+    override fun deleteBoxdOrphan(id: String) { calls += "deleteBoxdOrphan:$id" }
+    override fun forgetBoxdKey() { calls += "forgetBoxdKey" }
     override fun startRemoteSetup(form: SetupForm) { this.form = form }
     override fun saveSettings(settings: AppSettings, apiKey: String) { saved = settings to apiKey }
 }
@@ -601,5 +618,172 @@ class ScreensTest {
         rule.onNodeWithText("qwen3").performClick()
         assertEquals(listOf("model:qwen3"), rec.calls)
         rule.onNodeWithText("Used for your next messages in this thread.").assertDoesNotExist()
+    }
+
+    private val boxdRegions = listOf(
+        BoxdRegion("fra", "Frankfurt", "https://boxd.sh:9443", home = true),
+        BoxdRegion("nyc", "New York", "https://nyc.boxd.sh:9443", enabled = false, orgState = "available"),
+        BoxdRegion("sgp", "Singapore", "https://sgp.boxd.sh:9443"),
+    )
+
+    private fun boxdState(b: BoxdState = BoxdState(connected = true, hasSavedKey = true, regions = boxdRegions)) = UiState(screen = Screen.BoxdSetup, boxd = b)
+
+    @Test fun `boxd asks for the key and connect hands it over`() {
+        val rec = Recorder()
+        rule.setContent { KamalTheme { BoxdSetupScreen(UiState(screen = Screen.BoxdSetup), rec) } }
+        rule.onNodeWithText("API keys", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Connect").assertIsNotEnabled()
+        rule.onNode(hasSetTextAction() and hasText("boxd API key")).performTextReplacement("bxd_abc")
+        rule.onNodeWithText("Connect").performClick()
+        assertEquals(listOf("connectBoxd:bxd_abc"), rec.calls)
+    }
+
+    @Test fun `a saved boxd key can be forgotten`() {
+        val rec = Recorder()
+        rule.setContent { KamalTheme { BoxdSetupScreen(UiState(screen = Screen.BoxdSetup, boxd = BoxdState(hasSavedKey = true)), rec) } }
+        rule.onNodeWithText("Forget the saved key").performClick()
+        assertEquals(listOf("forgetBoxdKey"), rec.calls)
+    }
+
+    @Test fun `a region the org has not enabled is shown but cannot be chosen`() {
+        val rec = Recorder()
+        rule.setContent { KamalTheme { BoxdSetupScreen(boxdState(), rec) } }
+        rule.onNodeWithText("Frankfurt (fra)  ✓").assertIsDisplayed()
+        rule.onNodeWithText("Ask an org admin to enable it").assertIsDisplayed()
+        rule.onNodeWithTag("region-nyc").performClick()
+        rule.onNodeWithText("Frankfurt (fra)  ✓").assertIsDisplayed()
+        rule.onNodeWithTag("region-sgp").performClick()
+        rule.onNodeWithText("Singapore (sgp)  ✓").assertIsDisplayed()
+    }
+
+    @Test fun `creating a boxd machine confirms the billing and passes region, size and name`() {
+        val rec = Recorder()
+        rule.setContent { KamalTheme { BoxdSetupScreen(boxdState(), rec) } }
+        rule.onNodeWithText("2 vCPU, 8 GB RAM  ✓").assertIsDisplayed()
+        rule.onNodeWithTag("size-4").performClick()
+        rule.onNodeWithText("4 vCPU, 16 GB RAM  ✓").assertIsDisplayed()
+        rule.onNodeWithTag("region-sgp").performClick()
+        rule.onNode(hasSetTextAction() and hasText("Name")).performTextReplacement("my-box")
+        rule.onNodeWithText("Create machine").performClick()
+        assertTrue("nothing before the confirmation", rec.calls.isEmpty())
+        rule.onNodeWithText("per second", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("cannot read boxd's rates", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Create").performClick()
+        assertEquals(listOf("createBoxd:my-box:sgp:4"), rec.calls)
+    }
+
+    @Test fun `an invalid boxd name disables create`() {
+        rule.setContent { KamalTheme { BoxdSetupScreen(boxdState(), Recorder()) } }
+        rule.onNode(hasSetTextAction() and hasText("Name")).performTextReplacement("My_Box")
+        rule.onNodeWithText("Create machine").assertIsNotEnabled()
+    }
+
+    @Test fun `boxd shows progress with a cancel while creating`() {
+        val rec = Recorder()
+        rule.setContent { KamalTheme { BoxdSetupScreen(boxdState(BoxdState(connected = true, creating = true, log = listOf("Creating the machine at boxd"))), rec) } }
+        rule.onNodeWithText("Creating the machine at boxd").assertIsDisplayed()
+        rule.onNodeWithText("Cancel and delete the machine").performClick()
+        assertEquals(listOf("cancelBoxd"), rec.calls)
+    }
+
+    @Test fun `a failed boxd setup keeps the log and error and goes back`() {
+        val rec = Recorder()
+        rule.setContent { KamalTheme { BoxdSetupScreen(boxdState(BoxdState(connected = true, failed = true, error = "boxd refused it.", log = listOf("step one"))), rec) } }
+        rule.onNodeWithText("boxd refused it.").assertIsDisplayed()
+        rule.onNodeWithText("step one").assertIsDisplayed()
+        rule.onAllNodesWithText("Back").onLast().performClick()
+        assertEquals(listOf("dismissBoxdFailure"), rec.calls)
+    }
+
+    @Test fun `a finished boxd setup says it is ready`() {
+        rule.setContent { KamalTheme { BoxdSetupScreen(boxdState(BoxdState(connected = true, finished = true)), Recorder()) } }
+        rule.onNodeWithText("The machine is ready", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Done").assertIsDisplayed()
+    }
+
+    private val boxdMachine = machine.copy(id = "bx1", name = "Box one", provider = "boxd", providerId = "m-1", region = "fra", workspaceRoot = "/home/boxd/kamal")
+
+    @Test fun `settings opens boxd setup and shows a boxd machine by region and folder`() {
+        val rec = Recorder()
+        rule.setContent { KamalTheme { SettingsScreen(UiState(apiKey = "k", environments = listOf(boxdMachine)), rec) } }
+        rule.onNodeWithText("boxd · fra  ·  /home/boxd/kamal").assertIsDisplayed()
+        rule.onNodeWithText("Create a boxd machine").performClick()
+        assertEquals(listOf("openBoxd"), rec.calls)
+    }
+
+    @Test fun `deleting a boxd machine says it is deleted at boxd`() {
+        val rec = Recorder()
+        rule.setContent { KamalTheme { SettingsScreen(UiState(apiKey = "k", environments = listOf(boxdMachine)), rec) } }
+        rule.onNodeWithText("Delete").performClick()
+        rule.onNodeWithText("deleted at boxd along with everything on it", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Delete machine").performClick()
+        assertEquals(listOf("deleteMachine:bx1"), rec.calls)
+    }
+
+    @Test fun `a leftover boxd machine can be deleted from settings`() {
+        val rec = Recorder()
+        rule.setContent { KamalTheme { SettingsScreen(UiState(apiKey = "k", orphanBoxd = listOf(BoxdOrphan("m-9", "nyc"))), rec) } }
+        rule.onNodeWithText("Leftover machine (boxd m-9, nyc)").assertIsDisplayed()
+        rule.onNodeWithText("Delete now").performClick()
+        assertEquals(listOf("deleteBoxdOrphan:m-9"), rec.calls)
+    }
+
+    @Test fun `home region is preselected, and a disabled home falls back with a note`() {
+        rule.setContent { KamalTheme { BoxdSetupScreen(boxdState(), Recorder()) } }
+        rule.onNodeWithText("Frankfurt (fra)  ✓").assertIsDisplayed()
+        rule.onAllNodesWithText("home region is not enabled", substring = true).assertCountEquals(0)
+    }
+
+    @Test fun `a disabled home region preselects the first enabled one and says so`() {
+        val regions = listOf(boxdRegions[0].copy(enabled = false, orgState = "available"), boxdRegions[2])
+        rule.setContent { KamalTheme { BoxdSetupScreen(boxdState(BoxdState(connected = true, regions = regions)), Recorder()) } }
+        rule.onNodeWithText("Singapore (sgp)  ✓").assertIsDisplayed()
+        rule.onNodeWithText("home region is not enabled", substring = true).assertIsDisplayed()
+    }
+
+    @Test fun `re-emitting the same regions keeps the chosen region`() {
+        var state by mutableStateOf(boxdState())
+        rule.setContent { KamalTheme { BoxdSetupScreen(state, Recorder()) } }
+        rule.onNodeWithTag("region-sgp").performClick()
+        state = boxdState(BoxdState(connected = true, hasSavedKey = true, regions = boxdRegions.map { it.copy() }, log = listOf("x")))
+        rule.waitForIdle()
+        rule.onNodeWithText("Singapore (sgp)  ✓").assertIsDisplayed()
+    }
+
+    @Test fun `a disabled region explains itself to accessibility`() {
+        rule.setContent { KamalTheme { BoxdSetupScreen(boxdState(), Recorder()) } }
+        rule.onNodeWithTag("region-nyc").assertIsNotEnabled()
+        rule.onNodeWithTag("region-nyc").assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Ask an org admin to enable it"))
+    }
+
+    @Test fun `two quick taps on Create make one request`() {
+        val rec = Recorder()
+        rule.setContent { KamalTheme { BoxdSetupScreen(boxdState(), rec) } }
+        rule.onNodeWithText("Create machine").performClick()
+        val confirm = rule.onNodeWithTag("boxd-confirm")
+        confirm.performClick()
+        runCatching { confirm.performClick() }
+        assertEquals(listOf("createBoxd:kamal:fra:2"), rec.calls)
+    }
+
+    @Test fun `the name is trimmed on submit, not while typing`() {
+        val rec = Recorder()
+        rule.setContent { KamalTheme { BoxdSetupScreen(boxdState(), rec) } }
+        rule.onNode(hasSetTextAction() and hasText("Name")).performTextReplacement("my-box ")
+        rule.onNodeWithText("Create machine").performClick()
+        rule.onNodeWithTag("boxd-confirm").performClick()
+        assertEquals(listOf("createBoxd:my-box:fra:2"), rec.calls)
+    }
+
+    @Test fun `settings shows the region name when known and has tagged touch targets`() {
+        val rec = Recorder()
+        val st = UiState(apiKey = "k", environments = listOf(boxdMachine), orphanBoxd = listOf(BoxdOrphan("m-9", "nyc")),
+            boxd = BoxdState(regions = boxdRegions))
+        rule.setContent { KamalTheme { SettingsScreen(st, rec) } }
+        rule.onNodeWithText("boxd · Frankfurt  ·  /home/boxd/kamal").assertIsDisplayed()
+        rule.onNodeWithText("Leftover machine (boxd m-9, New York)").assertIsDisplayed()
+        rule.onNodeWithTag("orphan-boxd-delete-m-9").assertHeightIsAtLeast(48.dp).performClick()
+        rule.onNodeWithTag("env-delete-bx1").assertHeightIsAtLeast(48.dp)
+        assertEquals(listOf("deleteBoxdOrphan:m-9"), rec.calls)
     }
 }

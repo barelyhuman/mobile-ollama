@@ -6,12 +6,15 @@ import com.barelyhuman.kamal.agent.ModelInfo
 import com.barelyhuman.kamal.agent.thread.DEVICE_WORKSPACE
 import com.barelyhuman.kamal.agent.thread.ThreadMeta
 import com.barelyhuman.kamal.bootstrap.SshAuth
+import com.barelyhuman.kamal.bootstrap.boxd.BoxdRegion
+import com.barelyhuman.kamal.bootstrap.boxd.BoxdSize
 import com.barelyhuman.kamal.bootstrap.digitalocean.DoRegion
 import com.barelyhuman.kamal.bootstrap.digitalocean.DoSize
 import com.barelyhuman.kamal.data.Backend
+import com.barelyhuman.kamal.data.BoxdOrphan
 import com.barelyhuman.kamal.data.RemoteEnvironment
 
-enum class Screen { Threads, Settings, Chat, RemoteSetup, DigitalOceanSetup }
+enum class Screen { Threads, Settings, Chat, RemoteSetup, DigitalOceanSetup, BoxdSetup }
 
 /** What a thread in the list needs the person to know. Threads with nothing to flag are absent from the map. */
 enum class ThreadStatus { NeedsApproval, Running, NewReply, Failed, Stopped, Interrupted }
@@ -71,6 +74,24 @@ data class DigitalOceanState(
     val failed: Boolean = false,
 )
 
+/** Creating a machine at boxd. The API key lives in the SecretStore, never here. */
+data class BoxdState(
+    val loading: Boolean = false,
+    /** The key was accepted and the regions loaded, so the person can choose. */
+    val connected: Boolean = false,
+    val hasSavedKey: Boolean = false,
+    /** Home region first. A region with `enabled = false` is shown but cannot be chosen (the org must enable it). */
+    val regions: List<BoxdRegion> = emptyList(),
+    val sizes: List<BoxdSize> = BoxdSize.ALL,
+    val creating: Boolean = false,
+    val log: List<String> = emptyList(),
+    val error: String? = null,
+    val warning: String? = null,
+    val finished: Boolean = false,
+    /** Creating the machine was attempted and did not work. The log and error stay on screen until dismissed. */
+    val failed: Boolean = false,
+)
+
 data class UiState(
     val screen: Screen = Screen.Threads,
     val settings: AppSettings = AppSettings(),
@@ -98,6 +119,9 @@ data class UiState(
     val orphanDroplets: List<Long> = emptyList(),
     val setup: SetupState = SetupState(),
     val digitalOcean: DigitalOceanState = DigitalOceanState(),
+    val boxd: BoxdState = BoxdState(),
+    /** boxd machines the app could not delete; they may still be billing. */
+    val orphanBoxd: List<BoxdOrphan> = emptyList(),
     /** Why the app crashed last time, if it did, so it can be shown and copied. */
     val crash: String? = null,
 ) {

@@ -54,6 +54,18 @@ import com.barelyhuman.kamal.bootstrap.RunnerInstall
 import com.barelyhuman.kamal.bootstrap.SshAuth
 import com.barelyhuman.kamal.bootstrap.SshShell
 import com.barelyhuman.kamal.bootstrap.SshTarget
+import com.barelyhuman.kamal.bootstrap.boxd.BoxdApi
+import com.barelyhuman.kamal.bootstrap.boxd.BoxdException
+import com.barelyhuman.kamal.bootstrap.boxd.BoxdGrpcWebClient
+import com.barelyhuman.kamal.bootstrap.boxd.BoxdMachine
+import com.barelyhuman.kamal.bootstrap.boxd.BoxdMachineSetup
+import com.barelyhuman.kamal.bootstrap.boxd.BoxdStatus
+import com.barelyhuman.kamal.bootstrap.boxd.BoxdRegion
+import com.barelyhuman.kamal.bootstrap.boxd.BoxdSetupException
+import com.barelyhuman.kamal.bootstrap.boxd.BoxdSize
+import com.barelyhuman.kamal.bootstrap.boxd.BoxdSpec
+import com.barelyhuman.kamal.bootstrap.boxd.BoxdToolbox
+import com.barelyhuman.kamal.bootstrap.boxd.chooseRegion
 import com.barelyhuman.kamal.bootstrap.digitalocean.DigitalOceanApi
 import com.barelyhuman.kamal.bootstrap.digitalocean.DigitalOceanClient
 import com.barelyhuman.kamal.bootstrap.digitalocean.DropletSetup
@@ -61,6 +73,11 @@ import com.barelyhuman.kamal.bootstrap.digitalocean.DropletSpec
 import com.barelyhuman.kamal.bootstrap.BootstrapException
 import com.barelyhuman.kamal.bootstrap.SshException
 import com.barelyhuman.kamal.data.AppLog
+import com.barelyhuman.kamal.data.BoxdOrphan
+import com.barelyhuman.kamal.data.BoxdOrphanStore
+import com.barelyhuman.kamal.data.BoxdPending
+import com.barelyhuman.kamal.data.InMemoryBoxdOrphanStore
+import com.barelyhuman.kamal.data.PrefsBoxdOrphanStore
 import com.barelyhuman.kamal.data.Backend
 import com.barelyhuman.kamal.data.PrefsRemoteEnvironmentStore
 import com.barelyhuman.kamal.data.InMemoryOrphanDropletStore
@@ -73,6 +90,8 @@ import com.barelyhuman.kamal.data.PrefsSettingsStore
 import com.barelyhuman.kamal.data.SecretStore
 import com.barelyhuman.kamal.data.SettingsStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -111,6 +130,16 @@ class AppDeps(
     val dropletSetup: (api: DigitalOceanApi, dist: ByteArray, onUndeleted: (Long) -> Unit) -> DropletSetup,
     /** Machines that could not be deleted and may still be billing. */
     val orphans: OrphanDropletStore = InMemoryOrphanDropletStore(),
+    /** The boxd API bound to one region's endpoint (account calls work from any). */
+    val boxd: (key: String, region: BoxdRegion) -> BoxdApi = { key, region -> BoxdGrpcWebClient(key, apiUrl = region.apiUrl) },
+    /** Creates a boxd machine and prepares its workspace folder. */
+    val boxdSetup: (api: BoxdApi, onUndeleted: (String) -> Unit) -> BoxdMachineSetup = { api, onUndeleted -> BoxdMachineSetup(api, onUndeleted = onUndeleted) },
+    /** The agent's tools for one thread on a boxd machine. */
+    val boxdTools: suspend (api: BoxdApi, machineId: String, workspaceRoot: String, threadId: String) -> List<Tool> = { api, id, root, thread -> BoxdToolbox(api, id, root, thread).tools() },
+    /** boxd machines that could not be deleted and may still be billing. */
+    val boxdOrphans: BoxdOrphanStore = InMemoryBoxdOrphanStore(),
+    /** Wall clock in ms; only used to age out pending-create markers. */
+    val now: () -> Long = { System.currentTimeMillis() },
     /** Why the app crashed last time, if it did. */
     val crashReport: () -> String? = { null },
     val clearCrashReport: () -> Unit = {},
@@ -122,7 +151,7 @@ class AppDeps(
             val crashes = com.barelyhuman.kamal.KamalApp.crashReporter(app)
             val secrets = KeystoreSecretStore(context)
             val log = AppLog(File(context.filesDir, "logs/app.log"), knownSecrets = {
-                listOfNotNull(secrets.get(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET))
+                listOfNotNull(secrets.get(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET), secrets.get(RemoteEnvironment.BOXD_KEY_SECRET))
             })
             return AppDeps(
             threads = FileThreadStore(File(context.filesDir, "threads")),
@@ -137,6 +166,7 @@ class AppDeps(
             digitalOcean = { token -> DigitalOceanClient(token) },
             dropletSetup = { api, dist, onUndeleted -> DropletSetup(api, dist, connect = { target, auth, check -> SshShell.connect(target, auth, check) }, onUndeleted = onUndeleted) },
             orphans = PrefsOrphanDropletStore(context),
+            boxdOrphans = PrefsBoxdOrphanStore(context),
             crashReport = crashes::pending,
             clearCrashReport = crashes::clear,
             log = log,
@@ -149,6 +179,10 @@ class AppDeps(
 const val RUNNER_ASSET = "runner-dist.bin"
 
 const val MAX_TITLE = 80
+
+private const val PENDING_LEASE_MIN = 30
+private const val PENDING_MAX_AGE_MS = 35 * 60_000L
+private const val DEFAULT_BOXD_ROOT = "/home/boxd/kamal"
 
 private const val DEFAULT_TITLE = "New thread"
 
@@ -198,6 +232,9 @@ class AppViewModel(
     private val runs = java.util.concurrent.ConcurrentHashMap<String, ThreadRun>()
     private var setupJob: Job? = null
     private var doJob: Job? = null
+    private var boxdJob: Job? = null
+    private var boxdLoadJob: Job? = null
+    private val boxdDeleting = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private var hostKeyAnswer: CompletableDeferred<Boolean>? = null
     @Volatile private var setupShell: RemoteShell? = null
     /** Workspace chosen for the thread about to be created (while the model picker is open). */
@@ -209,13 +246,18 @@ class AppViewModel(
 
     init { deps.threads.list().filter { it.runState == RunState.Running }.forEach(::reattach) }
 
+    /** A boxd machine only hosts tools: the loop runs on the phone, so such a thread has nothing to follow or reattach to. */
+    private fun boxdEnv(workspace: String): RemoteEnvironment? =
+        if (workspace == DEVICE_WORKSPACE) null else deps.environments.list().firstOrNull { "$REMOTE_PREFIX${it.id}" == workspace && it.isBoxd }
+
+
     private fun log(tag: String, message: String) { deps.log?.add(tag, message) }
     private fun logError(tag: String, message: String, e: Throwable) { deps.log?.error(tag, message, e) }
 
     private fun initialState(): UiState {
         // A run on this phone cannot have survived the process ending. One on a machine may well have: those are
         // followed again in [init] below.
-        deps.threads.interruptRunning { it.workspace == DEVICE_WORKSPACE }
+        deps.threads.interruptRunning { it.workspace == DEVICE_WORKSPACE || boxdEnv(it.workspace) != null }
         val settings = deps.settings.load().coerced()
         return UiState(
             settings = settings,
@@ -224,6 +266,8 @@ class AppViewModel(
             threadStatus = deps.threads.list().mapNotNull { m -> statusOf(m, null)?.let { m.id to it } }.toMap(),
             environments = deps.environments.list(),
             orphanDroplets = deps.orphans.list(),
+            orphanBoxd = deps.boxdOrphans.list(),
+            boxd = freshBoxd(),
             crash = deps.crashReport(),
         ).also { st ->
             log("app", "started; ${st.environments.size} machine(s), ${st.threads.size} thread(s)")
@@ -293,7 +337,7 @@ class AppViewModel(
         )
         _state.update { it.copy(screen = Screen.Chat, chat = chat, error = note) }
         // A machine may well still be running what we lost sight of (the app was closed, or the network dropped).
-        if (meta.workspace != DEVICE_WORKSPACE && run == null && meta.runState == RunState.Interrupted) reattach(meta, quietIfGone = true)
+        if (meta.workspace != DEVICE_WORKSPACE && boxdEnv(meta.workspace) == null && run == null && meta.runState == RunState.Interrupted) reattach(meta, quietIfGone = true)
         publish()
     }
 
@@ -539,6 +583,7 @@ class AppViewModel(
 
     override fun testEnvironment(id: String) {
         val env = deps.environments.list().firstOrNull { it.id == id } ?: return
+        if (env.isBoxd) return testBoxd(env)
         val token = deps.secrets.get(env.tokenSecretName)
         if (token == null) {
             _state.update { it.copy(environmentMessage = "${env.name}: the access token is missing. Set the machine up again.") }
@@ -565,7 +610,9 @@ class AppViewModel(
         _state.update {
             it.copy(
                 environments = deps.environments.list(),
-                environmentMessage = if (env.isDigitalOcean) {
+                environmentMessage = if (env.isBoxd) {
+                    "${env.name} was removed from this app, but the machine still exists at boxd and may still be billing. Delete machine ${env.providerId} in boxd to stop that."
+                } else if (env.isDigitalOcean) {
                     "${env.name} was removed from this app, but the machine still exists at DigitalOcean and is still billed. Delete droplet ${env.providerId} in the DigitalOcean dashboard to stop that."
                 } else {
                     "${env.name} was removed from this app. Its files stay on the machine."
@@ -747,6 +794,7 @@ class AppViewModel(
 
     override fun deleteMachine(id: String) {
         val env = deps.environments.list().firstOrNull { it.id == id } ?: return
+        if (env.isBoxd) return deleteBoxdMachine(env)
         if (!env.isDigitalOcean) return removeEnvironment(id)
         val token = deps.secrets.get(RemoteEnvironment.DIGITALOCEAN_TOKEN_SECRET)
         if (token == null) {
@@ -772,6 +820,279 @@ class AppViewModel(
     /** DigitalOcean droplet names allow letters, digits, dots and dashes. */
     private fun dropletName(name: String): String =
         name.lowercase().replace(Regex("[^a-z0-9.-]+"), "-").trim('-', '.').ifEmpty { "kamal" }.take(60)
+
+    // --- boxd ---
+
+    /** The one place a boxd call's endpoint is decided: what was stored with the machine, else the loaded list, else the known regions. */
+    private fun resolveRegion(id: String?, storedApiUrl: String): BoxdRegion {
+        if (storedApiUrl.isNotBlank()) return BoxdRegion(id ?: "", id ?: "", storedApiUrl)
+        _state.value.boxd.regions.firstOrNull { it.id == id }?.let { return it }
+        BoxdRegion.DEFAULTS.firstOrNull { it.id == id }?.let { return it }
+        throw BoxdException("The region${id?.let { " '$it'" }.orEmpty()} is not known to this app. Connect your boxd key again (Settings, Create a boxd machine) so the regions load, then retry.")
+    }
+
+    private fun boxdCreating() = _state.value.boxd.creating && boxdJob?.isActive != false
+
+    /** A fresh screen state; a leftover create marker (see [pendingWarning]) is shown as its warning. */
+    private fun freshBoxd() = BoxdState(hasSavedKey = deps.secrets.get(RemoteEnvironment.BOXD_KEY_SECRET) != null, warning = pendingWarning())
+
+    /** Markers for creates whose result is unknown. boxd removes such a machine by itself after its lease, so they only warn. */
+    private fun pendingWarning(): String? {
+        val now = deps.now()
+        val live = deps.boxdOrphans.pending().filter { p ->
+            (now - p.createdAt <= PENDING_MAX_AGE_MS).also { if (!it) deps.boxdOrphans.removePending(p.id) }
+        }
+        if (live.isEmpty()) return null
+        return "A machine named ${live.joinToString(" and ") { it.name }} may exist at boxd. It deletes itself within ${PENDING_LEASE_MIN} minutes; delete it in boxd if you see it."
+    }
+
+    override fun openBoxd() {
+        log("boxd", "opened the boxd screen")
+        if (boxdCreating()) { // keep the running create and its log
+            _state.update { it.copy(screen = Screen.BoxdSetup) }
+            return
+        }
+        boxdLoadJob?.cancel()
+        val saved = deps.secrets.get(RemoteEnvironment.BOXD_KEY_SECRET)
+        _state.update { it.copy(screen = Screen.BoxdSetup, boxd = freshBoxd()) }
+        if (saved != null) loadBoxd(saved, save = false)
+    }
+
+    override fun closeBoxd() {
+        if (boxdCreating()) { // setup goes on; Cancel on the screen is the way to stop it
+            _state.update { it.copy(screen = Screen.Settings, settingsMessage = null) }
+            return
+        }
+        boxdLoadJob?.cancel()
+        _state.update { it.copy(screen = Screen.Settings, boxd = freshBoxd(), settingsMessage = null) }
+    }
+
+    override fun connectBoxd(key: String) {
+        val clean = key.trim()
+        if (clean.isEmpty()) {
+            _state.update { it.copy(boxd = it.boxd.copy(error = "Paste your boxd API key.")) }
+            return
+        }
+        if (boxdCreating()) return
+        loadBoxd(clean, save = true)
+    }
+
+    override fun forgetBoxdKey() {
+        if (boxdCreating()) {
+            _state.update { it.copy(boxd = it.boxd.copy(error = "A machine is being created. Cancel that first, then forget the key.")) }
+            return
+        }
+        boxdLoadJob?.cancel()
+        deps.secrets.put(RemoteEnvironment.BOXD_KEY_SECRET, null)
+        _state.update { it.copy(boxd = freshBoxd()) }
+    }
+
+    private fun loadBoxd(key: String, save: Boolean) {
+        log("boxd", "checking the key and loading regions (saved key: ${!save})")
+        boxdLoadJob?.cancel() // two checks must not interleave: the later one wins
+        _state.update { it.copy(boxd = it.boxd.copy(loading = true, error = null)) }
+        boxdLoadJob = viewModelScope.launch(ioDispatcher) {
+            try {
+                val api = deps.boxd(key, BoxdRegion.FRANKFURT)
+                api.whoami()
+                val regions = api.regions().sortedByDescending { it.home }
+                currentCoroutineContext().ensureActive() // forgotten, closed or replaced meanwhile: save nothing
+                if (save) deps.secrets.put(RemoteEnvironment.BOXD_KEY_SECRET, key)
+                log("boxd", "key accepted; ${regions.size} region(s)")
+                _state.update { it.copy(boxd = it.boxd.copy(loading = false, connected = true, hasSavedKey = deps.secrets.get(RemoteEnvironment.BOXD_KEY_SECRET) != null, regions = regions)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                logError("boxd", "checking the key failed", e)
+                _state.update { it.copy(boxd = it.boxd.copy(loading = false, connected = false, error = describe(e, "Could not reach boxd."))) }
+            }
+        }
+    }
+
+    /** Wraps [api] to learn whether a create may have reached boxd without us learning the machine's id. */
+    private class CreateWatch(private val api: BoxdApi) : BoxdApi by api {
+        @Volatile var unknown = false
+        override suspend fun createMachine(name: String, size: BoxdSize, deleteAfterSecs: Long?): BoxdMachine = try {
+            api.createMachine(name, size, deleteAfterSecs)
+        } catch (e: BoxdException) {
+            if (e.code !in DEFINITIVE) unknown = true
+            throw e
+        } catch (e: Throwable) {
+            unknown = true
+            throw e
+        }
+        companion object {
+            val DEFINITIVE = setOf(BoxdStatus.RESOURCE_EXHAUSTED, BoxdStatus.INVALID_ARGUMENT, BoxdStatus.PERMISSION_DENIED, BoxdStatus.UNAUTHENTICATED, BoxdStatus.FAILED_PRECONDITION)
+        }
+    }
+
+    override fun createBoxdMachine(name: String, region: String, vcpu: Int) {
+        log("boxd", "create pressed: name=\"$name\" region=$region vcpu=$vcpu (already creating: ${_state.value.boxd.creating})")
+        // Claim the create synchronously, so a second tap cannot start another one.
+        var claimed = false
+        _state.update {
+            claimed = !(it.boxd.creating && boxdJob?.isActive != false)
+            if (claimed) it.copy(boxd = it.boxd.copy(creating = true, failed = false, error = null, warning = null, log = listOf("Starting"), finished = false)) else it
+        }
+        if (!claimed) return
+        val key = deps.secrets.get(RemoteEnvironment.BOXD_KEY_SECRET)
+            ?: return failBoxdToStart("The saved boxd key could not be read. Tap \"Forget the saved key\" and paste it again.")
+        val size = BoxdSize.ALL.firstOrNull { it.vcpu == vcpu }
+            ?: return failBoxdToStart("That size is not available. Choose another.")
+        val chosen = try {
+            chooseRegion(_state.value.boxd.regions, region.ifBlank { null })
+        } catch (e: BoxdException) {
+            return failBoxdToStart(e.message ?: "That region cannot be used.")
+        }
+        val machineName = boxdName(name)
+        val marker = BoxdPending(UUID.randomUUID().toString(), machineName, chosen.id, chosen.apiUrl, deps.now())
+        boxdJob = viewModelScope.launch(ioDispatcher) {
+            val watch = CreateWatch(deps.boxd(key, chosen))
+            // Written before the call that creates anything, so a crash in between is still remembered.
+            deps.boxdOrphans.addPending(marker)
+            try {
+                val setup = deps.boxdSetup(watch) { id ->
+                    deps.boxdOrphans.add(BoxdOrphan(id, chosen.id, chosen.apiUrl))
+                    log("boxd", "machine $id could not be deleted; remembered so it can be retried")
+                    _state.update { it.copy(orphanBoxd = deps.boxdOrphans.list()) }
+                }
+                val result = setup.create(BoxdSpec(machineName, size, region = chosen.id)) { line ->
+                    log("boxd", line)
+                    _state.update { it.copy(boxd = it.boxd.copy(log = it.boxd.log + line)) }
+                }
+                val env = RemoteEnvironment(
+                    id = UUID.randomUUID().toString(), name = name.trim().ifEmpty { machineName }, url = result.url, certSha256 = "",
+                    provider = RemoteEnvironment.BOXD, providerId = result.machineId, region = result.region, workspaceRoot = result.workspaceRoot,
+                    apiUrl = chosen.apiUrl,
+                )
+                deps.environments.save(env)
+                deps.boxdOrphans.removePending(marker.id)
+                log("boxd", "machine saved: ${env.name} (${env.providerId}, ${env.region})")
+                _state.update { it.copy(environments = deps.environments.list(), boxd = it.boxd.copy(creating = false, finished = true)) }
+            } catch (e: CancellationException) {
+                if (!watch.unknown) deps.boxdOrphans.removePending(marker.id)
+                log("boxd", "creation cancelled")
+                _state.update { it.copy(boxd = it.boxd.copy(creating = false, failed = true, error = "Cancelled. The log shows what happened to the machine.")) }
+                throw e
+            } catch (e: Throwable) {
+                logError("boxd", "creating the machine failed", e)
+                // Known outcome (no machine, or it was deleted, or it is now an orphan with an id): the marker has done its job.
+                if (!watch.unknown) deps.boxdOrphans.removePending(marker.id)
+                _state.update { it.copy(boxd = it.boxd.copy(creating = false, failed = true, error = describe(e, "Setup failed."), warning = pendingWarning())) }
+            }
+        }
+    }
+
+    override fun cancelBoxdSetup() {
+        boxdJob?.cancel() // the setup deletes the machine it already created
+        boxdJob = null
+    }
+
+    override fun dismissBoxdFailure() {
+        log("boxd", "went back to the options")
+        _state.update { it.copy(boxd = it.boxd.copy(failed = false, error = null, warning = pendingWarning(), log = emptyList())) }
+    }
+
+    private fun failBoxdToStart(message: String) =
+        _state.update { it.copy(boxd = it.boxd.copy(creating = false, log = emptyList(), error = message)) }
+
+    /** Destroying something already gone is success. */
+    private suspend fun destroyBoxd(api: BoxdApi, id: String) {
+        try {
+            api.destroyMachine(id)
+        } catch (e: BoxdException) {
+            if (e.code != BoxdStatus.NOT_FOUND) throw e
+        }
+    }
+
+    override fun deleteBoxdOrphan(id: String) {
+        val orphan = deps.boxdOrphans.list().firstOrNull { it.id == id } ?: return
+        val key = deps.secrets.get(RemoteEnvironment.BOXD_KEY_SECRET)
+        if (key == null) {
+            _state.update { it.copy(environmentMessage = "Add your boxd key (Create a boxd machine, then Connect) to delete machine $id, or delete it in boxd.") }
+            return
+        }
+        val region = try { resolveRegion(orphan.region, orphan.apiUrl) } catch (e: BoxdException) {
+            _state.update { it.copy(environmentMessage = "Machine $id was not deleted: ${e.message} Or delete it in boxd.") }
+            return
+        }
+        if (!boxdDeleting.add(id)) return
+        log("boxd", "deleting leftover machine $id")
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                destroyBoxd(deps.boxd(key, region), id)
+                deps.boxdOrphans.remove(id)
+                log("boxd", "leftover machine $id deleted")
+                _state.update { it.copy(orphanBoxd = deps.boxdOrphans.list(), environmentMessage = "Machine $id was deleted. It will not be billed any more.") }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logError("boxd", "deleting leftover machine $id failed", e)
+                _state.update { it.copy(environmentMessage = "Machine $id was not deleted: ${e.message}. Try again, or delete it in boxd.") }
+            } finally {
+                boxdDeleting.remove(id)
+            }
+        }
+    }
+
+    private fun deleteBoxdMachine(env: RemoteEnvironment) {
+        val key = deps.secrets.get(RemoteEnvironment.BOXD_KEY_SECRET)
+        if (key == null) {
+            _state.update { it.copy(environmentMessage = "${env.name}: add your boxd key (Create a boxd machine, then Connect) so the machine can be deleted, or delete machine ${env.providerId} in boxd.") }
+            return
+        }
+        val region = try { resolveRegion(env.region, env.apiUrl) } catch (e: BoxdException) {
+            _state.update { it.copy(environmentMessage = "${env.name} was not deleted: ${e.message} It may still be billing; or delete machine ${env.providerId} in boxd.") }
+            return
+        }
+        if (!boxdDeleting.add(env.id)) return
+        _state.update { it.copy(environmentMessage = "${env.name}: deleting at boxd…") }
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                destroyBoxd(deps.boxd(key, region), env.providerId!!)
+                deps.environments.remove(env.id)
+                // Its threads can no longer work: end their runs rather than let them fail tool by tool.
+                val workspace = "$REMOTE_PREFIX${env.id}"
+                deps.threads.list().filter { it.workspace == workspace }.forEach { runs[it.id]?.job?.cancel() }
+                _state.update { it.copy(environments = deps.environments.list(), environmentMessage = "${env.name} was deleted at boxd. It will not be billed any more.") }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Keep it listed: the machine may still exist and be billing.
+                _state.update { it.copy(environmentMessage = "${env.name} was not deleted: ${e.message}. It may still be billing; delete machine ${env.providerId} in boxd.") }
+            } finally {
+                boxdDeleting.remove(env.id)
+            }
+        }
+    }
+
+    private fun testBoxd(env: RemoteEnvironment) {
+        val key = deps.secrets.get(RemoteEnvironment.BOXD_KEY_SECRET)
+        if (key == null) {
+            _state.update { it.copy(environmentMessage = "${env.name}: the boxd key is missing. Connect it again under Create a boxd machine.") }
+            return
+        }
+        val region = try { resolveRegion(env.region, env.apiUrl) } catch (e: BoxdException) {
+            _state.update { it.copy(environmentMessage = "${env.name}: unreachable: ${e.message}") }
+            return
+        }
+        _state.update { it.copy(environmentMessage = "${env.name}: connecting…") }
+        viewModelScope.launch {
+            val message = try {
+                val out = withContext(ioDispatcher) { deps.boxd(key, region).exec(env.providerId!!, "echo ok") }
+                if (out.exitCode == 0 && out.output.trim() == "ok") "${env.name}: reachable" else "${env.name}: unreachable (the test command exited ${out.exitCode})"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                "${env.name}: unreachable: ${e.message ?: "could not connect"}"
+            }
+            _state.update { it.copy(environmentMessage = message) }
+        }
+    }
+
+    /** boxd machine names: lowercase letters, digits and dashes, 1 to 63 characters, not starting or ending with a dash. */
+    private fun boxdName(name: String): String =
+        name.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').take(63).trim('-').ifEmpty { "kamal" }
 
     // --- chatting ---
 
@@ -889,6 +1210,7 @@ class AppViewModel(
         if (chat.workspace == DEVICE_WORKSPACE) return null
         val env = deps.environments.list().firstOrNull { "$REMOTE_PREFIX${it.id}" == chat.workspace }
             ?: throw ToolException("error: this thread's machine was removed. Start a new thread to use another one.")
+        if (env.isBoxd) return null // the loop runs on the phone; no runner, no token
         val token = deps.secrets.get(env.tokenSecretName)
             ?: throw ToolException("error: the access token for ${env.name} is missing. Set the machine up again.")
         val client = deps.remoteRuns(env, token)
@@ -983,7 +1305,7 @@ class AppViewModel(
 
     /** Picks a run back up after the app was closed: the machine may have finished it, or still be waiting for an approval. */
     private fun reattach(meta: ThreadMeta, quietIfGone: Boolean = false) {
-        if (meta.workspace == DEVICE_WORKSPACE || runs.containsKey(meta.id)) return
+        if (meta.workspace == DEVICE_WORKSPACE || boxdEnv(meta.workspace) != null || runs.containsKey(meta.id)) return
         val run = ThreadRun().also { it.items = rebuildItems(deps.threads.messages(meta.id), unfinishedAreRunning = true) { ids.incrementAndGet() } }
         runs[meta.id] = run
         launchRun(meta.id, run) {
@@ -1007,6 +1329,16 @@ class AppViewModel(
         }
         val env = deps.environments.list().firstOrNull { "$REMOTE_PREFIX${it.id}" == chat.workspace }
             ?: throw ToolException("error: this thread's machine was removed. Start a new thread to use another one.")
+        if (env.isBoxd) {
+            val key = deps.secrets.get(RemoteEnvironment.BOXD_KEY_SECRET)
+                ?: throw ToolException("error: the boxd key is missing. Open Settings, then Create a boxd machine, and connect your key again.")
+            val region = try { resolveRegion(env.region, env.apiUrl) } catch (e: BoxdException) { throw ToolException("error: ${e.message}") }
+            return try {
+                deps.boxdTools(deps.boxd(key, region), env.providerId!!, env.workspaceRoot ?: DEFAULT_BOXD_ROOT, threadId) + web
+            } catch (e: ToolException) {
+                throw ToolException("error: ${env.name}: ${e.message?.removePrefix("error: ")}")
+            }
+        }
         val token = deps.secrets.get(env.tokenSecretName)
             ?: throw ToolException("error: the access token for ${env.name} is missing. Set the machine up again.")
         return try {
