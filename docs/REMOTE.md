@@ -29,6 +29,25 @@ own (a VPS, a cloud VM, a box at home) where it can also run commands: tests, bu
 The default is Ubuntu 24.04 with at least 2 GB of memory (builds and tests need it); the smallest suitable size
 is about $12/month, billed by DigitalOcean hourly.
 
+## boxd machines (in progress)
+
+A [boxd](https://boxd.sh) machine needs no runner, SSH or certificate: it is a workspace with a folder
+(`/home/boxd/kamal` by default) where agents run. The `bootstrap/.../boxd` package provides the building blocks:
+
+- `BoxdApi`: the narrow interface (whoami, create, get, exec, clear lease, destroy).
+- `BoxdGrpcWebClient`: boxd's API is gRPC, also served as grpc-web on `boxd.sh:9443`. An API key is exchanged at
+  `app.boxd.sh/api/v1/auth/token` for a one-hour JWT, refreshed before it expires. The few messages used are encoded by
+  hand, so there is no protobuf code generation.
+- `BoxdMachineSetup`: creates the machine **with a 30-minute delete-after lease that boxd enforces**, waits for
+  `running`, creates the folder, then clears the lease. Any failure or cancel destroys the machine; if that fails the
+  message names it and `onUndeleted` fires. Even a killed app cannot leave it billing past the lease.
+
+**Not done yet:** the Settings screen, storing the machine in `RemoteEnvironmentStore`, and the agent tools that run
+commands through `exec` / `boxd agent`. boxd has no size or price catalog call, so the confirmation can only say it is
+billed while the machine exists. **Not tested against real boxd:** the framing and message layout follow the published
+proto and are tested against a fake server; the `Exec` stream (bidirectional in the proto, sent here as one request
+frame) and clearing the lease with an empty `SetDeleteAfter` need a first real run.
+
 ## Runs that go on without the app
 
 For a thread on a machine, the agent's loop runs **on the machine**. The app starts a run, then only follows it
