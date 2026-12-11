@@ -21,6 +21,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.barelyhuman.kamal.ui.AppActions
 import com.barelyhuman.kamal.ui.AppViewModel
+import com.barelyhuman.kamal.ui.BoxdSetupScreen
 import com.barelyhuman.kamal.ui.ChatScreen
 import com.barelyhuman.kamal.ui.DigitalOceanSetupScreen
 import com.barelyhuman.kamal.ui.KamalTheme

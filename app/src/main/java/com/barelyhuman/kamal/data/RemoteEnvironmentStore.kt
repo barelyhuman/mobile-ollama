@@ -22,6 +22,8 @@ data class RemoteEnvironment(
     val region: String? = null,
     /** boxd only: the absolute folder on the machine where this app's threads work. */
     val workspaceRoot: String? = null,
+    /** boxd only: the region's API endpoint, kept so later calls never have to guess it. */
+    val apiUrl: String = "",
 ) {
     val tokenSecretName: String get() = "remote-token:$id"
     val isDigitalOcean: Boolean get() = provider == DIGITALOCEAN && providerId != null

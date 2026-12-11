@@ -41,6 +41,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.barelyhuman.kamal.agent.AppSettings
@@ -196,6 +200,20 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
                     }
                 }
             }
+            items(state.orphanBoxd, key = { "orphan-boxd-${it.id}" }) { o ->
+                Surface(
+                    shape = Rounded, color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error), modifier = Modifier.fillMaxWidth().testTag("orphan-boxd-${o.id}"),
+                ) {
+                    Row(Modifier.padding(start = 16.dp, top = 10.dp, bottom = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Leftover machine (boxd ${o.id}, ${state.boxd.regions.firstOrNull { it.id == o.region }?.name?.ifBlank { null } ?: o.region})", fontSize = 15.sp)
+                            Text("Setup failed and it could not be deleted, so it may still be billing.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        RowAction("Delete now", "orphan-boxd-delete-${o.id}", MaterialTheme.colorScheme.error) { actions.deleteBoxdOrphan(o.id) }
+                    }
+                }
+            }
             items(state.environments, key = { it.id }) { env ->
                 Surface(
                     shape = Rounded, color = MaterialTheme.colorScheme.surface,
@@ -205,15 +223,16 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
                         Column(Modifier.weight(1f)) {
                             Text(env.name, fontSize = 15.sp)
                             Text(
-                                env.url + (env.monthlyUsd?.let { "  ·  about $%.0f/month at DigitalOcean".format(it) } ?: ""),
-                                fontSize = 12.sp, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                if (env.isBoxd) "boxd · ${state.boxd.regions.firstOrNull { it.id == env.region }?.name?.ifBlank { null } ?: env.region ?: "?"}" + (env.workspaceRoot?.let { "  ·  $it" } ?: "")
+                                else env.url + (env.monthlyUsd?.let { "  ·  about $%.0f/month at DigitalOcean".format(it) } ?: ""),
+                                fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Text("Test", Modifier.clickable { actions.testEnvironment(env.id) }.padding(10.dp), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (env.isDigitalOcean) {
-                            Text("Delete", Modifier.clickable { confirmDelete = env }.padding(10.dp), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        RowAction("Test", "env-test-${env.id}", MaterialTheme.colorScheme.onSurfaceVariant) { actions.testEnvironment(env.id) }
+                        if (env.isDigitalOcean || env.isBoxd) {
+                            RowAction("Delete", "env-delete-${env.id}", MaterialTheme.colorScheme.onSurfaceVariant) { confirmDelete = env }
                         } else {
-                            Text("Remove", Modifier.clickable { actions.removeEnvironment(env.id) }.padding(10.dp), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            RowAction("Remove", "env-remove-${env.id}", MaterialTheme.colorScheme.onSurfaceVariant) { actions.removeEnvironment(env.id) }
                         }
                     }
                 }
@@ -226,6 +245,12 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
                     onClick = actions::openDigitalOcean, shape = Rounded,
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                 ) { Text("Create a DigitalOcean machine") }
+            }
+            item {
+                Button(
+                    onClick = actions::openBoxd, shape = Rounded,
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                ) { Text("Create a boxd machine") }
             }
             item {
                 OutlinedButton(
@@ -268,7 +293,7 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
                 Column(Modifier.verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("Delete this machine?", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "\"${env.name}\" will be deleted at DigitalOcean along with everything on it, and its charges stop. This cannot be undone.",
+                        "\"${env.name}\" will be deleted at ${if (env.isBoxd) "boxd" else "DigitalOcean"} along with everything on it, and its charges stop. This cannot be undone.",
                         fontSize = 14.sp, lineHeight = 21.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(4.dp))
@@ -288,4 +313,13 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
             }
         }
     }
+}
+
+/** A text action in a list row with a 48dp touch target. */
+@Composable
+private fun RowAction(label: String, tag: String, color: Color, onClick: () -> Unit) {
+    Row(
+        Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp).testTag(tag).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
+    ) { Text(label, fontSize = 13.sp, color = color) }
 }

@@ -29,30 +29,35 @@ own (a VPS, a cloud VM, a box at home) where it can also run commands: tests, bu
 The default is Ubuntu 24.04 with at least 2 GB of memory (builds and tests need it); the smallest suitable size
 is about $12/month, billed by DigitalOcean hourly.
 
-## boxd machines (in progress)
+## boxd machines
 
-A [boxd](https://boxd.sh) machine needs no runner, SSH or certificate: it is a workspace with a folder
-(`/home/boxd/kamal` by default) where agents run. The `bootstrap/.../boxd` package provides the building blocks:
+A [boxd](https://boxd.sh) machine needs no runner, SSH or certificate: it is a Linux workspace the app drives through
+boxd's API. **Settings -> "Create a boxd machine"**: paste a boxd **API key** (boxd console -> API keys; a member key; stored
+encrypted), choose a **region** and size, name it, confirm. boxd bills the machine per second while it exists; the app
+cannot read boxd's rates, so it shows no price. Threads on a boxd machine run the agent loop **on the phone** (they stop when
+the app is closed) and their file and shell tools run on the machine, in `/home/boxd/kamal/<thread id>`.
 
-- `BoxdApi`: the narrow interface (whoami, create, get, exec, clear lease, destroy).
-- `BoxdGrpcWebClient`: boxd's API is gRPC, also served as grpc-web on `boxd.sh:9443`. An API key is exchanged at
-  `app.boxd.sh/api/v1/auth/token` for a one-hour JWT, refreshed before it expires. The few messages used are encoded by
-  hand, so there is no protobuf code generation.
-- `BoxdMachineSetup`: creates the machine **with a 30-minute delete-after lease that boxd enforces**, waits for
-  `running`, creates the folder, then clears the lease. Any failure or cancel destroys the machine; if that fails the
-  message names it and `onUndeleted` fires. Even a killed app cannot leave it billing past the lease.
+- **Regions.** A machine lives in one region for life (Frankfurt `fra`, New York `nyc`). Calls about it go to that region's
+  endpoint; account calls (`whoami`, `ListRegions`) go to the home region. A region the org has not enabled is shown greyed
+  out ("ask an org admin"). The region and its endpoint are stored with the machine and with any leftover, since deleting needs them.
+- **Money safety.** The machine is created with a 30-minute delete-after lease that boxd itself enforces; the lease is cleared
+  only once the workspace works. A failure or cancel destroys the machine; if that fails it is remembered as a *leftover* in
+  Settings and can be retried, and even a killed app cannot leave it billing past the lease. If the app dies mid-create, or a
+  create's answer is lost, a warning names the machine that may exist.
+- **Tools.** `read_file`, `list_dir`, `grep`, `write_file`, `edit_file`, `run_command`, with the same names, limits and approval
+  rules as the phone sandbox. Everything goes through boxd's exec API with contents and commands base64-encoded; paths are
+  confined to the thread's folder; commands run with a scrubbed environment and a timeout.
+- **Code.** `bootstrap/.../boxd/`: `BoxdApi`, `BoxdGrpcWebClient` (boxd's API is gRPC, also served as grpc-web; an API key is
+  exchanged at `app.boxd.sh/api/v1/auth/token` for a one-hour JWT; the few messages used are hand-encoded, so no protobuf
+  codegen), `BoxdMachineSetup`, `BoxdToolbox`.
 
-**Regions.** A boxd machine lives in one region for life (Frankfurt `fra`, New York `nyc`), and every call about it goes
-to that region's endpoint (`boxd.sh:9443`, `nyc.boxd.sh:9443`); account calls (`whoami`, `ListRegions`) always go to the
-home region. `BoxdApi.regions()` lists them with the org's state; `chooseRegion` picks one (the home region by default)
-and refuses one the org has not enabled, with a message saying to ask an org admin. `BoxdResult.region` must be stored
-with the machine, since deleting it later needs the same endpoint.
+**Security notes.** A boxd machine is not isolated by default: it has the in-VM `boxd` CLI and can reach the account's other
+machines, and an approved command can run that CLI. Approve commands as you would on any machine holding credentials. Prefer an
+API key you can revoke.
 
-**Not done yet:** the Settings screen, storing the machine in `RemoteEnvironmentStore`, and the agent tools that run
-commands through `exec` / `boxd agent`. boxd has no size or price catalog call, so the confirmation can only say it is
-billed while the machine exists. **Not tested against real boxd:** the framing and message layout follow the published
-proto and are tested against a fake server; the `Exec` stream (bidirectional in the proto, sent here as one request
-frame) and clearing the lease with an empty `SetDeleteAfter` need a first real run.
+**Not tested against real boxd.** Everything is tested against fakes and a local fake server; nothing has created a real boxd
+machine from the app. Unconfirmed: the exact `GetVm` status string `running`, `Exec` sent as one request frame over grpc-web,
+and an empty `SetDeleteAfter` clearing the lease. The first real run is the real test.
 
 ## Runs that go on without the app
 
