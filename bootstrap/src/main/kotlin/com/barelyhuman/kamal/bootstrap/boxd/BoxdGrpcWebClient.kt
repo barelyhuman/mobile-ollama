@@ -27,17 +27,31 @@ import java.util.concurrent.TimeUnit
  */
 class BoxdGrpcWebClient(
     private val apiKey: String,
-    private val apiUrl: String = "https://boxd.sh:9443",
+    /** The endpoint of the region this client works in: machine calls go here. See [BoxdRegion.apiUrl]. */
+    private val apiUrl: String = BoxdRegion.FRANKFURT.apiUrl,
     private val authUrl: String = "https://app.boxd.sh",
     http: OkHttpClient = OkHttpClient(),
     private val nowSecs: () -> Long = { System.currentTimeMillis() / 1000 },
+    /** Account, org and region calls always go to the home region, whichever region machines are in. */
+    private val homeUrl: String = BoxdRegion.FRANKFURT.apiUrl.takeIf { apiUrl == BoxdRegion.FRANKFURT.apiUrl || apiUrl == BoxdRegion.NEW_YORK.apiUrl } ?: apiUrl,
 ) : BoxdApi {
     private val http = http.newBuilder().callTimeout(150, TimeUnit.SECONDS).build()
     private val lock = Mutex()
     private var jwt: String? = null
     private var jwtExpires = 0L
 
-    override suspend fun whoami(): String = Proto.fields(call("Whoami", ByteArray(0)).first()).str(1)
+    override suspend fun whoami(): String = Proto.fields(call("Whoami", ByteArray(0), home = true).first()).str(1)
+
+    override suspend fun regions(): List<BoxdRegion> {
+        val reply = call("ListRegions", ByteArray(0), home = true).first()
+        return Proto.fields(reply).all(1).map { r ->
+            val f = Proto.fields(r)
+            val state = f.str(9).ifEmpty { "enabled" }
+            BoxdRegion(f.str(1), f.str(2), endpointUrl(f.str(4)), f.bool(8), state == "enabled", state)
+        }.filter { it.id.isNotEmpty() && it.apiUrl.isNotEmpty() }
+    }
+
+    private fun endpointUrl(e: String) = if (e.isEmpty() || "://" in e) e else "https://$e"
 
     override suspend fun createMachine(name: String, size: BoxdSize, deleteAfterSecs: Long?): BoxdMachine {
         val config = Proto.Writer().varint(1, size.vcpu.toLong()).varint(2, size.memoryGib * GIB).bytes()
@@ -100,12 +114,12 @@ class BoxdGrpcWebClient(
     }
 
     /** Sends one request and returns the data frames of the reply; throws [BoxdException] for a non-zero grpc-status. */
-    private suspend fun call(method: String, message: ByteArray, staleToken: String? = null): List<ByteArray> {
+    private suspend fun call(method: String, message: ByteArray, staleToken: String? = null, home: Boolean = false): List<ByteArray> {
         val jwt = token(staleToken)
         val body = ByteArrayOutputStream().apply {
             write(0); write(byteArrayOf((message.size ushr 24).toByte(), (message.size ushr 16).toByte(), (message.size ushr 8).toByte(), message.size.toByte())); write(message)
         }.toByteArray()
-        val request = Request.Builder().url("${apiUrl.trimEnd('/')}/boxd.api.v1.BoxdApi/$method")
+        val request = Request.Builder().url("${(if (home) homeUrl else apiUrl).trimEnd('/')}/boxd.api.v1.BoxdApi/$method")
             .header("Authorization", "Bearer $jwt").header("x-grpc-web", "1").header("Accept", GRPC_WEB)
             .post(body.toRequestBody(GRPC_WEB.toMediaType())).build()
         val (frames, status, message2) = withContext(Dispatchers.IO) {
@@ -139,7 +153,7 @@ class BoxdGrpcWebClient(
                 }
             } catch (e: IOException) { throw unreachable(e) }
         }
-        if (status == 16 && staleToken == null) return call(method, message, staleToken = jwt) // the JWT may have just expired
+        if (status == 16 && staleToken == null) return call(method, message, staleToken = jwt, home = home) // the JWT may have just expired
         if (status != 0) throw failure(status, message2)
         return if (method == "Exec" || frames.isNotEmpty()) frames else listOf(ByteArray(0))
     }
@@ -189,6 +203,8 @@ internal object Proto {
         fun str(n: Int): String = bytes(n).toString(Charsets.UTF_8)
         fun long(n: Int): Long = (values[n]?.lastOrNull() as? Long) ?: 0L
         fun int(n: Int): Int = long(n).toInt()
+        fun all(n: Int): List<ByteArray> = (values[n] ?: emptyList()).filterIsInstance<ByteArray>()
+        fun bool(n: Int): Boolean = long(n) != 0L
         fun msg(n: Int): Fields? = (values[n]?.lastOrNull() as? ByteArray)?.let { fields(it) }
     }
 

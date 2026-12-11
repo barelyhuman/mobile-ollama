@@ -42,6 +42,12 @@ A [boxd](https://boxd.sh) machine needs no runner, SSH or certificate: it is a w
   `running`, creates the folder, then clears the lease. Any failure or cancel destroys the machine; if that fails the
   message names it and `onUndeleted` fires. Even a killed app cannot leave it billing past the lease.
 
+**Regions.** A boxd machine lives in one region for life (Frankfurt `fra`, New York `nyc`), and every call about it goes
+to that region's endpoint (`boxd.sh:9443`, `nyc.boxd.sh:9443`); account calls (`whoami`, `ListRegions`) always go to the
+home region. `BoxdApi.regions()` lists them with the org's state; `chooseRegion` picks one (the home region by default)
+and refuses one the org has not enabled, with a message saying to ask an org admin. `BoxdResult.region` must be stored
+with the machine, since deleting it later needs the same endpoint.
+
 **Not done yet:** the Settings screen, storing the machine in `RemoteEnvironmentStore`, and the agent tools that run
 commands through `exec` / `boxd agent`. boxd has no size or price catalog call, so the confirmation can only say it is
 billed while the machine exists. **Not tested against real boxd:** the framing and message layout follow the published

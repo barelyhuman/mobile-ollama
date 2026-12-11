@@ -116,4 +116,35 @@ class BoxdGrpcWebClientTest {
         assertEquals("u", client().whoami())
         assertEquals(4, server.requestCount)
     }
+
+    private fun region(id: String, name: String, endpoint: String, home: Boolean, state: String) =
+        Proto.Writer().string(1, id).string(2, name).string(4, endpoint).apply { if (home) varint(8, 1) }.string(9, state).bytes()
+
+    @Test fun regionsAreParsedWithSchemeAndEnabledState() = runBlocking {
+        server.enqueue(token())
+        server.enqueue(ok(Proto.Writer().bytes(1, region("fra", "Frankfurt", "boxd.sh:9443", true, "enabled")).bytes(1, region("nyc", "New York", "https://nyc.boxd.sh:9443", false, "available")).bytes()))
+        val r = client().regions()
+        assertEquals(listOf("fra", "nyc"), r.map { it.id })
+        assertEquals("https://boxd.sh:9443", r[0].apiUrl); assertTrue(r[0].home && r[0].enabled)
+        assertTrue(!r[1].enabled); assertEquals("available", r[1].orgState)
+        server.takeRequest()
+        assertEquals("/boxd.api.v1.BoxdApi/ListRegions", server.takeRequest().path)
+    }
+
+    @Test fun accountCallsGoHomeAndMachineCallsGoToTheRegion() = runBlocking {
+        val home = MockWebServer().apply { start() }
+        try {
+            val homeUrl = home.url("/").toString()
+            val c = BoxdGrpcWebClient("bxd_secret", base, base, nowSecs = { now }, homeUrl = homeUrl)
+            server.enqueue(token())
+            home.enqueue(ok(Proto.Writer().string(1, "usr").bytes()))
+            assertEquals("usr", c.whoami())
+            assertEquals("/boxd.api.v1.BoxdApi/Whoami", home.takeRequest().path)
+            server.enqueue(ok(Proto.Writer().string(1, "vm").string(5, "running").bytes()))
+            assertEquals("vm", c.machine("vm").id)
+            server.takeRequest()
+            assertEquals("/boxd.api.v1.BoxdApi/GetVm", server.takeRequest().path)
+            assertEquals(1, home.requestCount)
+        } finally { home.shutdown() }
+    }
 }

@@ -28,6 +28,7 @@ private class FakeBoxd : BoxdApi {
     val destroyed = mutableListOf<String>()
     val commands = mutableListOf<String>()
 
+    override suspend fun regions() = BoxdRegion.DEFAULTS
     override suspend fun whoami(): String { whoamiError?.let { throw it }; return "usr_1" }
     override suspend fun createMachine(name: String, size: BoxdSize, deleteAfterSecs: Long?): BoxdMachine {
         createError?.let { throw it }
@@ -146,6 +147,18 @@ class BoxdMachineSetupTest {
         for (bad in listOf(BoxdSpec("Bad Name"), BoxdSpec("ok", workspaceRoot = "~/kamal"), BoxdSpec("ok", workspaceRoot = ""))) {
             try { setup.create(bad); fail() } catch (e: BoxdSetupException) { assertNull(api.created) }
         }
+    }
+
+    @Test fun resultCarriesTheRegionForLaterCalls() = runBlocking {
+        assertEquals("nyc", setup.create(BoxdSpec("my-box", region = "nyc")).region)
+    }
+
+    @Test fun chooseRegionDefaultsToHomeAndExplainsDisabledOnes() {
+        val regions = listOf(BoxdRegion("nyc", "New York", "https://nyc.boxd.sh:9443", enabled = false, orgState = "available"), BoxdRegion.FRANKFURT)
+        assertEquals("fra", chooseRegion(regions, null).id)
+        assertEquals("fra", chooseRegion(emptyList(), null).id)
+        try { chooseRegion(regions, "nyc"); fail() } catch (e: BoxdException) { assertTrue(e.message!!.contains("not enabled")); assertEquals(BoxdStatus.FAILED_PRECONDITION, e.code) }
+        try { chooseRegion(regions, "xyz"); fail() } catch (e: BoxdException) { assertTrue(e.message!!.contains("fra")); assertEquals(BoxdStatus.INVALID_ARGUMENT, e.code) }
     }
 
     @Test fun workspacePathIsQuoted() = runBlocking {

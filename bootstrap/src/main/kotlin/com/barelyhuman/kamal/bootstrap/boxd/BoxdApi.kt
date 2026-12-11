@@ -18,6 +18,30 @@ data class BoxdMachine(val id: String, val name: String, val status: String, val
     val running: Boolean get() = status == "running"
 }
 
+/**
+ * A boxd region. Machines live in one region for life and every call about a machine goes to that region's
+ * endpoint, so the id and [apiUrl] must be kept with the machine. [enabled] is false when the org has not
+ * switched the region on ("requested" or "available"), in which case creating there fails.
+ */
+data class BoxdRegion(val id: String, val name: String, val apiUrl: String, val home: Boolean = false, val enabled: Boolean = true, val orgState: String = "enabled") {
+    companion object {
+        /** Used before the list could be fetched. Frankfurt is the home region, where account calls go. */
+        val FRANKFURT = BoxdRegion("fra", "Frankfurt", "https://boxd.sh:9443", home = true)
+        val NEW_YORK = BoxdRegion("nyc", "New York", "https://nyc.boxd.sh:9443")
+        val DEFAULTS = listOf(FRANKFURT, NEW_YORK)
+    }
+}
+
+/** Picks the region to create in: [id] if given, else the home region. Fails clearly for a region the org has not enabled. */
+fun chooseRegion(regions: List<BoxdRegion>, id: String?): BoxdRegion {
+    val list = regions.ifEmpty { BoxdRegion.DEFAULTS }
+    val region = if (id == null) list.firstOrNull { it.home && it.enabled } ?: list.firstOrNull { it.enabled }
+    else list.firstOrNull { it.id == id } ?: throw BoxdException("boxd has no region '$id'. Choose one of: ${list.joinToString { it.id }}.", BoxdStatus.INVALID_ARGUMENT)
+    if (region == null) throw BoxdException("No boxd region is enabled for this key's organization.", BoxdStatus.FAILED_PRECONDITION)
+    if (!region.enabled) throw BoxdException("${region.name} is not enabled for your boxd organization (${region.orgState}). Ask an org admin to enable it, or choose another region.", BoxdStatus.FAILED_PRECONDITION)
+    return region
+}
+
 data class BoxdExec(val output: String, val exitCode: Int)
 
 /**
@@ -27,6 +51,8 @@ data class BoxdExec(val output: String, val exitCode: Int)
 interface BoxdApi {
     /** The user id for the key. Doubles as the check that the key works, before anything is created. */
     suspend fun whoami(): String
+    /** The regions, from the home endpoint. Account-level, so it works whichever region this client is bound to. */
+    suspend fun regions(): List<BoxdRegion>
     suspend fun createMachine(name: String, size: BoxdSize, deleteAfterSecs: Long?): BoxdMachine
     suspend fun machine(id: String): BoxdMachine
     suspend fun exec(id: String, command: String): BoxdExec

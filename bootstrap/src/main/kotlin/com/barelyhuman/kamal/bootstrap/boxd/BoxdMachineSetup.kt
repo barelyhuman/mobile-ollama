@@ -14,9 +14,12 @@ data class BoxdSpec(
     val size: BoxdSize = BoxdSize(2, 8),
     /** The folder agents work in, as an absolute path. Created during setup. */
     val workspaceRoot: String = "/home/boxd/kamal",
+    /** Which region the machine is created in: [BoxdApi] must already be bound to that region's endpoint. Kept with the result. */
+    val region: String = BoxdRegion.FRANKFURT.id,
 )
 
-data class BoxdResult(val machineId: String, val name: String, val url: String, val workspaceRoot: String)
+/** [region] must be kept with the machine: later calls (and deleting it) have to go to that region's endpoint. */
+data class BoxdResult(val machineId: String, val name: String, val url: String, val workspaceRoot: String, val region: String)
 
 /** How long to wait for each stage before giving up. */
 data class BoxdTimeouts(val startMs: Long = 5 * 60_000, val pollMs: Long = 4_000, val execMs: Long = 60_000)
@@ -75,7 +78,7 @@ class BoxdMachineSetup(
                 if (e.code == BoxdStatus.NOT_FOUND) throw BoxdSetupException("The machine was already removed by its time limit before setup finished. Try again.", e)
                 throw e
             }
-            return BoxdResult(created.id, machine.name, machine.httpsUrl, spec.workspaceRoot)
+            return BoxdResult(created.id, machine.name, machine.httpsUrl, spec.workspaceRoot, spec.region)
         } catch (e: CancellationException) {
             id?.let { m -> withContext(NonCancellable) { say(cleanUp(m)) } }
             throw e
