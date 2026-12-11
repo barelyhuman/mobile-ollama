@@ -6,6 +6,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.SoftwareKeyboardController
+import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertTextContains
@@ -874,5 +880,157 @@ class ScreensTest {
         assertTrue("the message box must open the keyboard after the first message", keyboard.shown > before)
         rule.onNode(hasSetTextAction()).performTextInput("second message")
         rule.onNode(hasSetTextAction()).assertTextContains("second message")
+    }
+
+    // --- every way in and out of the message box ---
+
+    private inner class BoxHarness(initial: String = "") {
+        val keyboard = FakeKeyboard()
+        var text by mutableStateOf(initial)
+        var locked by mutableStateOf(false)
+        val calls = mutableListOf<String>()
+        lateinit var focus: FocusManager
+        init {
+            rule.setContent {
+                KamalTheme {
+                    CompositionLocalProvider(LocalSoftwareKeyboardController provides keyboard) {
+                        focus = LocalFocusManager.current
+                        Composer(
+                            value = text, onValueChange = { text = it }, onSend = { calls += "send" }, onStop = {}, running = false,
+                            locked = locked, model = "glm", onModelClick = { calls += "model" },
+                        )
+                    }
+                }
+            }
+        }
+        /** The person taps somewhere else: focus leaves the field (and the keyboard goes with it). */
+        fun clickOut() { rule.runOnIdle { focus.clearFocus() }; rule.waitForIdle() }
+        fun tapBox(x: Float, y: Float) = rule.onNodeWithTag("composer").performTouchInput { click(Offset(x, y)) }
+        fun tapAt(where: String) = rule.onNodeWithTag("composer").performTouchInput {
+            val gap = run {
+                // between the model chip and the Send button, which is the empty part of the bottom row
+                val chip = rule.onNodeWithContentDescription("Choose model, now glm", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+                val send = rule.onNodeWithContentDescription("Send", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+                val box = rule.onNodeWithTag("composer").fetchSemanticsNode().boundsInRoot
+                Offset((chip.right + send.left) / 2 - box.left, (chip.top + chip.bottom) / 2 - box.top)
+            }
+            click(when (where) {
+                "left edge" -> Offset(6f, height / 2f)
+                "top edge" -> Offset(width / 2f, 6f)
+                "bottom edge" -> Offset(width / 2f, height - 6f)
+                "gap beside the model chip" -> gap
+                else -> error(where)
+            })
+        }
+        fun field() = rule.onNodeWithTag("composer-field")
+    }
+
+    @Test fun `every part of the message box opens the keyboard, not just the text row`() {
+        val h = BoxHarness("draft") // text in the box: the open layout, with the model chip row
+        for (where in listOf("left edge", "top edge", "bottom edge", "gap beside the model chip")) {
+            h.clickOut()
+            h.field().assertIsNotFocused()
+            val before = h.keyboard.shown
+            h.tapAt(where)
+            rule.waitForIdle()
+            h.field().assertIsFocused()
+            assertTrue("tapping the $where must open the keyboard", h.keyboard.shown > before)
+        }
+    }
+
+    @Test fun `click out then click in opens the keyboard again, every time`() {
+        val h = BoxHarness()
+        repeat(3) { round ->
+            h.clickOut()
+            val before = h.keyboard.shown
+            h.field().performClick()
+            rule.waitForIdle()
+            h.field().assertIsFocused()
+            assertTrue("round ${round + 1}: the keyboard must open after clicking out and in", h.keyboard.shown > before)
+        }
+    }
+
+    @Test fun `the empty collapsed box opens the keyboard from its edges too`() {
+        val h = BoxHarness() // nothing typed and not focused: the small collapsed layout
+        h.field().assertIsNotFocused()
+        val before = h.keyboard.shown
+        h.tapBox(6f, 20f)
+        rule.waitForIdle()
+        h.field().assertIsFocused()
+        assertTrue(h.keyboard.shown > before)
+    }
+
+    @Test fun `the model chip and Send keep their own taps and do not open the keyboard`() {
+        val h = BoxHarness("draft")
+        h.clickOut()
+        val before = h.keyboard.shown
+        rule.onNodeWithContentDescription("Choose model, now glm").performClick()
+        rule.onNodeWithContentDescription("Send").performClick()
+        assertEquals(listOf("model", "send"), h.calls)
+        assertEquals("the buttons must not also open the keyboard", before, h.keyboard.shown)
+    }
+
+    @Test fun `a locked message box ignores taps anywhere and keeps its focus`() {
+        val h = BoxHarness("draft")
+        h.field().performClick()
+        rule.waitForIdle()
+        h.locked = true
+        rule.waitForIdle()
+        val before = h.keyboard.shown
+        h.tapAt("left edge"); h.tapAt("top edge")
+        assertEquals(before, h.keyboard.shown)
+        h.field().assertIsFocused()
+        h.locked = false
+        rule.waitForIdle()
+        h.clickOut()
+        h.tapAt("left edge")
+        rule.waitForIdle()
+        h.field().assertIsFocused()
+    }
+
+    @Test fun `typing still works after clicking out and in`() {
+        val h = BoxHarness()
+        h.field().performTextInput("one")
+        h.clickOut()
+        h.field().performClick()
+        h.field().performTextInput(" two")
+        assertEquals("one two", h.text)
+    }
+
+    @Test fun `after the screen is recreated (rotation) the message box still opens the keyboard`() {
+        val restore = StateRestorationTester(rule)
+        val keyboard = FakeKeyboard()
+        restore.setContent { KamalTheme { CompositionLocalProvider(LocalSoftwareKeyboardController provides keyboard) { ChatScreen(chatState(), Recorder()) } } }
+        rule.onNode(hasSetTextAction()).performTextInput("half a thought")
+        restore.emulateSavedInstanceStateRestore() // what a rotation does: state comes back, focus does not
+        rule.waitForIdle()
+        val before = keyboard.shown
+        rule.onNodeWithTag("composer").performTouchInput { click(Offset(6f, height / 2f)) }
+        rule.waitForIdle()
+        rule.onNodeWithTag("composer-field").assertIsFocused()
+        assertTrue("the keyboard must open after a recreate", keyboard.shown > before)
+    }
+
+    @Test fun `in a chat, clicking out and in after the first message opens the keyboard`() {
+        val keyboard = FakeKeyboard()
+        var focus: FocusManager? = null
+        rule.setContent {
+            KamalTheme {
+                CompositionLocalProvider(LocalSoftwareKeyboardController provides keyboard) {
+                    focus = LocalFocusManager.current
+                    ChatScreen(chatState(items = listOf(ChatItem.User(1, "hi"))), Recorder())
+                }
+            }
+        }
+        rule.onNodeWithTag("composer-field").performClick()
+        rule.waitForIdle()
+        rule.runOnIdle { focus!!.clearFocus() }
+        rule.waitForIdle()
+        rule.onNodeWithTag("composer-field").assertIsNotFocused()
+        val before = keyboard.shown
+        rule.onNodeWithTag("composer").performTouchInput { click(Offset(6f, height / 2f)) }
+        rule.waitForIdle()
+        rule.onNodeWithTag("composer-field").assertIsFocused()
+        assertTrue(keyboard.shown > before)
     }
 }

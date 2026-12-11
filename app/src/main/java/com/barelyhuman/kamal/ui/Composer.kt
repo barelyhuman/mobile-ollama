@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -121,6 +122,7 @@ fun Composer(
 
     Column(
         modifier
+            .testTag("composer")
             .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
             .imePadding()
             .padding(start = 12.dp, end = 12.dp, bottom = 20.dp)
@@ -129,6 +131,10 @@ fun Composer(
             .background(colors.fill, shape)
             .then(if (expanded) Modifier.border(BorderStroke(2.dp, ink), shape) else Modifier)
             .animateContentSize(tween(200))
+            // The whole rounded box opens the keyboard, not just the 44dp text row: the edges, the gap beside the model
+            // chip and the padding all looked like part of the box but did nothing. The chip and Send button sit on top
+            // and take their own taps first.
+            .clickable(enabled = !locked, indication = null, interactionSource = remember { MutableInteractionSource() }) { openKeyboard() }
             .then(
                 if (expanded) Modifier.padding(start = 18.dp, top = 14.dp, end = 8.dp, bottom = 8.dp)
                 else Modifier.padding(start = 18.dp, top = 6.dp, end = 6.dp, bottom = 6.dp),
