@@ -81,4 +81,39 @@ class BoxdGrpcWebClientTest {
         server.enqueue(token()); server.enqueue(MockResponse().setHeader("grpc-status", "5"))
         client().destroyMachine("gone")
     }
+
+    @Test fun createWithoutInlineMachineSetsTheLeaseItself() = runBlocking {
+        server.enqueue(token()); server.enqueue(ok(Proto.Writer().string(1, "vm_7").string(2, "box").string(6, "creating").bytes()))
+        server.enqueue(ok(Proto.Writer().bytes()))
+        client().createMachine("box", BoxdSize(1, 4), 1800)
+        server.takeRequest(); server.takeRequest()
+        val r = server.takeRequest()
+        assertEquals("/boxd.api.v1.BoxdApi/SetDeleteAfter", r.path)
+        val sent = r.body.readByteArray().let { Proto.fields(it.copyOfRange(5, it.size)) }
+        assertEquals("vm_7", sent.str(1)); assertEquals(1800L, sent.long(2))
+    }
+
+    @Test fun replyWithoutStatusTrailerIsAnError() = runBlocking {
+        val payload = Proto.Writer().bytes(1, "partial".toByteArray()).bytes()
+        val b = frame(0, payload)
+        server.enqueue(token()); server.enqueue(MockResponse().setBody(b))
+        try { client().exec("vm", "x"); fail() } catch (e: BoxdException) { assertEquals(BoxdStatus.UNAVAILABLE, e.code) }
+    }
+
+    @Test fun truncatedFrameIsAnError() = runBlocking {
+        server.enqueue(token()); server.enqueue(MockResponse().setBody(Buffer().writeByte(0).writeInt(50).writeUtf8("short")).setHeader("grpc-status", "0"))
+        try { client().whoami(); fail() } catch (e: BoxdException) { assertEquals(BoxdStatus.UNAVAILABLE, e.code) }
+    }
+
+    @Test fun plusInErrorMessageIsKept() = runBlocking {
+        server.enqueue(token()); server.enqueue(MockResponse().setHeader("grpc-status", "3").setHeader("grpc-message", "a+b%20c"))
+        try { client().createMachine("b", BoxdSize(1, 4), null); fail() } catch (e: BoxdException) { assertTrue(e.message!!.contains("a+b c")) }
+    }
+
+    @Test fun refusedJwtIsReExchangedOnceThenRetried() = runBlocking {
+        server.enqueue(token()); server.enqueue(MockResponse().setHeader("grpc-status", "16"))
+        server.enqueue(token()); server.enqueue(ok(Proto.Writer().string(1, "u").bytes()))
+        assertEquals("u", client().whoami())
+        assertEquals(4, server.requestCount)
+    }
 }

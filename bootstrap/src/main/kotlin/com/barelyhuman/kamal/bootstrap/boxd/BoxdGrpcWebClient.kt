@@ -44,6 +44,11 @@ class BoxdGrpcWebClient(
         val req = Proto.Writer().string(1, name).message(8, config).apply { deleteAfterSecs?.let { varint(16, it) } }.bytes()
         val f = Proto.fields(call("CreateVm", req).first())
         val inline = f.msg(9)
+        // Without the machine in the reply (older server, or the read-back timed out) the server may also have
+        // ignored delete_after_secs, so set the lease ourselves: it is the money-safety net.
+        if (inline == null && deleteAfterSecs != null) {
+            call("SetDeleteAfter", Proto.Writer().string(1, f.str(1)).varint(2, deleteAfterSecs).bytes())
+        }
         return inline?.let { machineOf(it) } ?: BoxdMachine(f.str(1), f.str(2), f.str(6), "boxd.sh", size.vcpu, size.memoryGib * GIB)
     }
 
@@ -69,9 +74,10 @@ class BoxdGrpcWebClient(
 
     private fun machineOf(f: Proto.Fields) = BoxdMachine(f.str(1), f.str(2), f.str(5), f.str(12).ifEmpty { "boxd.sh" }, f.int(15), f.long(16))
 
-    private suspend fun token(force: Boolean = false): String = lock.withLock {
+    /** [stale] is a token the server just refused: if another call already replaced it, use the new one. */
+    private suspend fun token(stale: String? = null): String = lock.withLock {
         val cached = jwt
-        if (!force && cached != null && nowSecs() < jwtExpires - 60) return cached
+        if (cached != null && cached != stale && nowSecs() < jwtExpires - 60) return cached
         val body = buildJsonObject { put("api_key", apiKey) }.toString().toRequestBody(JSON)
         val request = Request.Builder().url("${authUrl.trimEnd('/')}/api/v1/auth/token").post(body).build()
         val text = withContext(Dispatchers.IO) {
@@ -89,13 +95,13 @@ class BoxdGrpcWebClient(
         }
         val parsed = AgentJson.decodeFromString<TokenResponse>(text)
         jwt = parsed.token
-        jwtExpires = parsed.expiresAt
+        jwtExpires = if (parsed.expiresAt > 0) parsed.expiresAt else nowSecs() + 3000
         parsed.token
     }
 
     /** Sends one request and returns the data frames of the reply; throws [BoxdException] for a non-zero grpc-status. */
-    private suspend fun call(method: String, message: ByteArray, retried: Boolean = false): List<ByteArray> {
-        val jwt = token(force = retried)
+    private suspend fun call(method: String, message: ByteArray, staleToken: String? = null): List<ByteArray> {
+        val jwt = token(staleToken)
         val body = ByteArrayOutputStream().apply {
             write(0); write(byteArrayOf((message.size ushr 24).toByte(), (message.size ushr 16).toByte(), (message.size ushr 8).toByte(), message.size.toByte())); write(message)
         }.toByteArray()
@@ -107,6 +113,7 @@ class BoxdGrpcWebClient(
                 http.newCall(request).execute().use { resp ->
                     val bytes = resp.body?.bytes() ?: ByteArray(0)
                     var status = resp.header("grpc-status")?.toIntOrNull()
+                    var truncated = false
                     var msg = resp.header("grpc-message")
                     val data = mutableListOf<ByteArray>()
                     var i = 0
@@ -114,7 +121,7 @@ class BoxdGrpcWebClient(
                         val flag = bytes[i].toInt() and 0xff
                         val len = ((bytes[i + 1].toInt() and 0xff) shl 24) or ((bytes[i + 2].toInt() and 0xff) shl 16) or
                             ((bytes[i + 3].toInt() and 0xff) shl 8) or (bytes[i + 4].toInt() and 0xff)
-                        if (len < 0 || i + 5 + len > bytes.size) break
+                        if (len < 0 || i + 5 + len > bytes.size) { truncated = true; break }
                         val payload = bytes.copyOfRange(i + 5, i + 5 + len)
                         if (flag and 0x80 != 0) {
                             payload.toString(Charsets.UTF_8).lines().forEach { line ->
@@ -126,11 +133,13 @@ class BoxdGrpcWebClient(
                         i += 5 + len
                     }
                     if (status == null && !resp.isSuccessful) status = if (resp.code == 401) 16 else 2
-                    Triple(data, status ?: 0, msg)
+                    // A reply with no status, or cut short, is not a success: Exec would report exit 0 with partial output.
+                    if (status == null || truncated || i != bytes.size) { status = 14; msg = "incomplete reply" }
+                    Triple(data, status!!, msg)
                 }
             } catch (e: IOException) { throw unreachable(e) }
         }
-        if (status == 16 && !retried) return call(method, message, retried = true) // the JWT may have just expired
+        if (status == 16 && staleToken == null) return call(method, message, staleToken = jwt) // the JWT may have just expired
         if (status != 0) throw failure(status, message2)
         return if (method == "Exec" || frames.isNotEmpty()) frames else listOf(ByteArray(0))
     }
@@ -138,7 +147,7 @@ class BoxdGrpcWebClient(
     private fun unreachable(e: IOException) = BoxdException("Could not reach boxd (${e.message ?: e::class.simpleName}). Check the connection and try again.", BoxdStatus.UNAVAILABLE)
 
     private fun failure(status: Int, rawMessage: String?): BoxdException {
-        val detail = rawMessage?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }?.takeIf { it.isNotBlank() }
+        val detail = rawMessage?.let { runCatching { URLDecoder.decode(it.replace("+", "%2B"), "UTF-8") }.getOrDefault(it) }?.takeIf { it.isNotBlank() }
         val code = when (status) {
             16 -> BoxdStatus.UNAUTHENTICATED; 7 -> BoxdStatus.PERMISSION_DENIED; 5 -> BoxdStatus.NOT_FOUND
             8 -> BoxdStatus.RESOURCE_EXHAUSTED; 3 -> BoxdStatus.INVALID_ARGUMENT; 9 -> BoxdStatus.FAILED_PRECONDITION
