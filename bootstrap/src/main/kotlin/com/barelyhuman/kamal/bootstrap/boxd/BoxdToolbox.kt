@@ -58,7 +58,9 @@ class BoxdToolbox(
     /** Every script ends with an END line (a trap in [prelude]/[END_TRAP]), so a cut-off or garbled reply is detected. */
     private suspend fun exec(script: String): Reply {
         val result = try {
-            api.exec(machineId, END_TRAP + script)
+            // boxd runs the exec command with /bin/sh, which is dash on Ubuntu: no $'..' quoting and other bash features these
+            // scripts rely on. So hand the whole script to bash as one argument instead of trusting the exec shell.
+            api.exec(machineId, "exec bash -c " + q(END_TRAP + script))
         } catch (e: BoxdException) {
             throw ToolException(mapBoxd(e))
         } catch (e: IOException) {
