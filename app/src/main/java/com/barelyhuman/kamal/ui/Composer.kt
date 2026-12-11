@@ -31,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,8 +43,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -70,6 +73,20 @@ fun Composer(
     val shape = RoundedCornerShape(28.dp)
     val focusRequester = remember { FocusRequester() }
     val canSend = value.isNotBlank() && !locked
+    val keyboard = LocalSoftwareKeyboardController.current
+    // Focus alone is not enough: if the keyboard was dismissed (back, or a pause while an approval was waiting) the
+    // field still has focus, and requestFocus() on a focused field does nothing. So every tap asks for the keyboard too.
+    val openKeyboard = { focusRequester.requestFocus(); keyboard?.show(); Unit }
+    // A locked composer keeps focus (see readOnly below); remember it so it can be put back if something stole it.
+    var focusedBeforeLock by remember { mutableStateOf(false) }
+    LaunchedEffect(locked) {
+        if (locked) focusedBeforeLock = focused
+        else if (focusedBeforeLock) {
+            focusedBeforeLock = false
+            runCatching { focusRequester.requestFocus() }
+            keyboard?.show()
+        }
+    }
 
     val trailing: @Composable () -> Unit = {
         if (running) {
@@ -121,16 +138,18 @@ fun Composer(
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
-                enabled = !locked,
+                // readOnly, not disabled: a disabled field drops focus and hides the keyboard, and after an approval
+                // (which locks the composer) it never came back, so the message box would not open the keyboard again.
+                readOnly = locked,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = ink),
                 cursorBrush = SolidColor(ink),
                 maxLines = 6,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                modifier = m.focusRequester(focusRequester).onFocusChanged { focused = it.isFocused },
+                modifier = m.testTag("composer-field").focusRequester(focusRequester).onFocusChanged { focused = it.isFocused },
                 decorationBox = { inner ->
                     Box(
                         Modifier.fillMaxWidth().heightIn(min = 44.dp)
-                            .clickable(enabled = !locked, indication = null, interactionSource = null) { focusRequester.requestFocus() },
+                            .clickable(enabled = !locked, indication = null, interactionSource = null) { openKeyboard() },
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         if (value.isEmpty()) {

@@ -1,9 +1,14 @@
 package com.barelyhuman.kamal.ui
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
@@ -785,5 +790,89 @@ class ScreensTest {
         rule.onNodeWithTag("orphan-boxd-delete-m-9").assertHeightIsAtLeast(48.dp).performClick()
         rule.onNodeWithTag("env-delete-bx1").assertHeightIsAtLeast(48.dp)
         assertEquals(listOf("deleteBoxdOrphan:m-9"), rec.calls)
+    }
+
+    // --- the message box and the keyboard ---
+
+    /** Counts how often the app asks for the keyboard; Robolectric has no real one. */
+    private class FakeKeyboard : SoftwareKeyboardController {
+        var shown = 0
+        override fun show() { shown++ }
+        override fun hide() {}
+    }
+
+    private fun composerWith(keyboard: FakeKeyboard, text: () -> String, locked: () -> Boolean, onSend: () -> Unit = {}) = rule.setContent {
+        KamalTheme {
+            CompositionLocalProvider(LocalSoftwareKeyboardController provides keyboard) {
+                Composer(value = text(), onValueChange = {}, onSend = onSend, onStop = {}, running = false, locked = locked(), model = "glm", onModelClick = {})
+            }
+        }
+    }
+
+    @Test fun `tapping the message box asks for the keyboard every time, even when it already has focus`() {
+        val keyboard = FakeKeyboard()
+        composerWith(keyboard, { "" }, { false })
+        rule.onNode(hasSetTextAction()).performClick().assertIsFocused()
+        val first = keyboard.shown
+        assertTrue("the first tap shows the keyboard", first >= 1)
+        // The keyboard was dismissed (back button) but the field kept focus: tapping must bring it back.
+        rule.onNode(hasSetTextAction()).performClick().assertIsFocused()
+        assertTrue("a tap on a focused box must show the keyboard again", keyboard.shown > first)
+    }
+
+    @Test fun `an approval locking the composer does not take its focus away`() {
+        val keyboard = FakeKeyboard()
+        var locked by mutableStateOf(false)
+        composerWith(keyboard, { "" }, { locked })
+        rule.onNodeWithTag("composer-field").performClick().assertIsFocused()
+        locked = true
+        rule.waitForIdle()
+        rule.onNodeWithTag("composer-field").assertIsFocused() // a disabled field would lose focus and the keyboard
+        locked = false
+        rule.waitForIdle()
+        rule.onNodeWithTag("composer-field").assertIsFocused()
+    }
+
+    @Test fun `after an approval the message box takes taps and typing again`() {
+        val keyboard = FakeKeyboard()
+        var locked by mutableStateOf(true)
+        var text by mutableStateOf("")
+        rule.setContent {
+            KamalTheme {
+                CompositionLocalProvider(LocalSoftwareKeyboardController provides keyboard) {
+                    Composer(value = text, onValueChange = { text = it }, onSend = {}, onStop = {}, running = false, locked = locked, model = "glm", onModelClick = {})
+                }
+            }
+        }
+        val before = keyboard.shown
+        rule.onNodeWithTag("composer-field").performClick() // locked: taps are ignored, nothing opens
+        assertEquals(before, keyboard.shown)
+        locked = false
+        rule.waitForIdle()
+        rule.onNodeWithTag("composer-field").performClick().assertIsFocused()
+        assertTrue(keyboard.shown > before)
+        rule.onNodeWithTag("composer-field").performTextInput("go on")
+        assertEquals("go on", text)
+    }
+
+    @Test fun `in a chat the message box keeps working across a first message, a run and an approval`() {
+        var state by mutableStateOf(chatState())
+        val rec = Recorder()
+        val keyboard = FakeKeyboard()
+        rule.setContent { KamalTheme { CompositionLocalProvider(LocalSoftwareKeyboardController provides keyboard) { ChatScreen(state, rec) } } }
+        rule.onNode(hasSetTextAction()).performTextInput("first message")
+        rule.onNodeWithContentDescription("Send").performClick()
+        assertEquals(listOf("send:first message"), rec.calls)
+        state = chatState(items = listOf(ChatItem.User(1, "first message")), running = true) // the run starts
+        rule.waitForIdle()
+        state = chatState(items = listOf(ChatItem.User(1, "first message")), running = true, pending = PendingApproval("run_command", "ls")) // it asks
+        rule.waitForIdle()
+        state = chatState(items = listOf(ChatItem.User(1, "first message")), running = true) // approved
+        rule.waitForIdle()
+        val before = keyboard.shown
+        rule.onNode(hasSetTextAction()).performClick().assertIsFocused()
+        assertTrue("the message box must open the keyboard after the first message", keyboard.shown > before)
+        rule.onNode(hasSetTextAction()).performTextInput("second message")
+        rule.onNode(hasSetTextAction()).assertTextContains("second message")
     }
 }
