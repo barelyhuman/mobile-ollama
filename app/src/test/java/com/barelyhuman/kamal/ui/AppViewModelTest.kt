@@ -9,6 +9,7 @@ import com.barelyhuman.kamal.assistant.eval.callMessage
 import com.barelyhuman.kamal.assistant.eval.toolCall
 import com.barelyhuman.kamal.assistant.thread.FileThreadStore
 import com.barelyhuman.kamal.assistant.thread.RunState
+import com.barelyhuman.kamal.data.GpuGuard
 import com.barelyhuman.kamal.data.InMemorySecretStore
 import com.barelyhuman.kamal.data.KillSwitch
 import com.barelyhuman.kamal.data.InMemorySettingsStore
@@ -55,6 +56,9 @@ class AppViewModelTest {
     private lateinit var store: ModelStore
     private lateinit var threads: FileThreadStore
     private val loaded = mutableListOf<Loaded>()
+    private val gpuRequests = mutableListOf<Boolean>()
+    private var gpuLoadFails = false
+    private lateinit var guard: GpuGuard
 
     private fun deps(model: () -> ModelClient = { ScriptedModel(listOf(Message.assistant("ok"))) }, hub: HuggingFaceClient? = null): AppDeps {
         store = ModelStore(tmp.newFolder("models"))
@@ -63,7 +67,12 @@ class AppViewModelTest {
             threads = threads, settings = InMemorySettingsStore(), secrets = InMemorySecretStore(), store = store,
             hub = { hub ?: HuggingFaceClient(token = { it }) },
             downloader = { Downloader(it, maxRetries = 2, backoffMs = { 0 }) },
-            loadModel = { _, _ -> Loaded(model()).also { loaded += it } },
+            gpuGuard = GpuGuard(File(tmp.root, "gpu-guard")).also { guard = it },
+            loadModel = { _, _, gpu ->
+                gpuRequests += gpu
+                if (gpu && gpuLoadFails) throw java.io.IOException("no usable GPU driver")
+                Loaded(model()).also { loaded += it }
+            },
             totalRamBytes = { 8_000_000_000 },
         )
     }
@@ -130,7 +139,7 @@ class AppViewModelTest {
         var dismissed = false
         val d = deps().let {
             AppDeps(
-                threads = it.threads, settings = it.settings, secrets = it.secrets, store = it.store, loadModel = it.loadModel,
+                threads = it.threads, settings = it.settings, secrets = it.secrets, store = it.store, loadModel = it.loadModel, gpuGuard = it.gpuGuard,
                 legacyMachines = { if (dismissed) emptyList() else listOf("DigitalOcean droplet 1 (\"kamal\")") },
                 dismissLegacyMachines = { dismissed = true },
             )
@@ -170,7 +179,7 @@ class AppViewModelTest {
         val d = AppDeps(
             threads = FileThreadStore(tmp.newFolder("t")), settings = InMemorySettingsStore(), secrets = InMemorySecretStore(),
             store = ModelStore(tmp.newFolder("m")).also { File(it.dir, "m.gguf").writeText("x") },
-            loadModel = { _, _ -> throw java.io.IOException("out of memory") },
+            loadModel = { _, _, _ -> throw java.io.IOException("out of memory") },
         )
         val v = vm(d)
         v.newThread()
@@ -335,5 +344,68 @@ class AppViewModelTest {
         v.deletePartial("owner__repo__big-Q4_K_M.gguf")
         assertTrue(v.state.value.partials.isEmpty())
         assertFalse(File(store.dir, "owner__repo__big-Q4_K_M.gguf.part").exists())
+    }
+
+    @Test fun `the GPU is used when asked, and the guard is released after the reply`() {
+        val d = deps(); install()
+        val v = vm(d)
+        v.newThread()
+        v.send("hi")
+        assertEquals(listOf(true), gpuRequests)
+        assertFalse(guard.wasInterrupted())
+    }
+
+    @Test fun `with the GPU switched off the model stays on the CPU`() {
+        val d = deps(); install()
+        d.settings.save(d.settings.load().copy(useGpu = false))
+        val v = vm(d)
+        v.newThread()
+        v.send("hi")
+        assertEquals(listOf(false), gpuRequests)
+        assertFalse(guard.wasInterrupted())
+    }
+
+    @Test fun `a GPU that cannot load falls back to the CPU and the reply still arrives`() {
+        val d = deps(); install()
+        gpuLoadFails = true
+        val v = vm(d)
+        v.newThread()
+        v.send("hi")
+        assertEquals(listOf(true, false), gpuRequests)
+        assertEquals("ok", (v.state.value.chat!!.items.last() as ChatItem.Assistant).text)
+        assertNull(v.state.value.error)
+        assertFalse(guard.wasInterrupted())
+    }
+
+    @Test fun `if the app died while the GPU was in use the GPU is turned off on the next start`() {
+        val d = deps(); install()
+        guard.arm() // what is left behind by a crash or a kill during GPU use
+        val v = vm(d)
+        assertFalse(v.state.value.settings.useGpu)
+        assertFalse(d.settings.load().useGpu)
+        assertTrue(v.state.value.error!!.contains("GPU stopped the app"))
+        assertFalse(guard.wasInterrupted())
+    }
+
+    @Test fun `closing the app on purpose is not blamed on the GPU`() = runTest {
+        val originalKill = KillSwitch.kill
+        KillSwitch.kill = { }
+        try {
+            val gate = CompletableDeferred<Unit>()
+            val blocking = object : ModelClient {
+                override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, onText: (String) -> Unit): ModelReply {
+                    gate.await(); return ModelReply(Message.assistant("never"))
+                }
+            }
+            val d = deps(model = { blocking }); install()
+            val v = vm(d)
+            v.newThread()
+            v.send("go")
+            assertTrue("armed while the model is working on the GPU", guard.wasInterrupted())
+            KillSwitch.engage("test")
+            assertFalse(guard.wasInterrupted())
+        } finally {
+            KillSwitch.kill = originalKill
+        }
     }
 }

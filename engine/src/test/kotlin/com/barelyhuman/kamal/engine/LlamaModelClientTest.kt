@@ -24,12 +24,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 class LlamaModelClientTest {
     private class FakeApi(var reply: String = """{"content":"hi"}""", var pieces: List<String> = listOf("hi")) : NativeApi {
         var loaded: Triple<String, Int, Int>? = null
+        var gpu: Boolean? = null
         var freed = false
         var interrupted = false
         var lastMessages = ""
         var lastTools = ""
         var block: CountDownLatch? = null
-        override fun load(path: String, contextTokens: Int, threads: Int): Long { loaded = Triple(path, contextTokens, threads); return 7 }
+        override fun load(path: String, contextTokens: Int, threads: Int, gpu: Boolean): Long { loaded = Triple(path, contextTokens, threads); this.gpu = gpu; return 7 }
+        override fun backendLog() = "offloaded 37/37 layers to GPU"
         override fun chat(handle: Long, messagesJson: String, toolsJson: String, temperature: Float, maxTokens: Int, think: Boolean, onPiece: PieceCallback): String {
             assertEquals(7L, handle)
             lastMessages = messagesJson; lastTools = toolsJson
@@ -95,8 +97,10 @@ class LlamaModelClientTest {
 
     @Test fun `closing frees the native model once`() {
         val api = FakeApi()
-        val engine = LlamaEngine(api, "/m.gguf", 4096, 4)
+        val engine = LlamaEngine(api, "/m.gguf", 4096, 4, gpu = true)
         assertEquals(Triple("/m.gguf", 4096, 4), api.loaded)
+        assertEquals(true, api.gpu)
+        assertEquals("offloaded 37/37 layers to GPU", engine.backendLog)
         engine.close(); engine.close()
         assertTrue(api.freed)
         assertTrue(runCatching { engine.chat("[]", "[]", 0.5f, 8, false) { true } }.exceptionOrNull() is IllegalStateException)

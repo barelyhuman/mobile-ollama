@@ -13,6 +13,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -36,6 +37,7 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
     var temp by rememberSaveable { mutableStateOf(s.temperature.toString()) }
     var threads by rememberSaveable { mutableStateOf(s.threads.toString()) }
     var persona by rememberSaveable { mutableStateOf(s.systemPrompt) }
+    var useGpu by rememberSaveable { mutableStateOf(s.useGpu) }
     var token by rememberSaveable { mutableStateOf(state.hfToken) }
 
     val ctxValue = ctx.toIntOrNull()
@@ -53,6 +55,16 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
             Field("Context size (tokens)", ctx, { ctx = it }, number = true, supporting = "Larger remembers more but needs more memory. 4096 suits most phones.", error = ctxValue == null)
             Field("Temperature", temp, { temp = it }, number = true, supporting = "Lower is more focused, higher more varied.", error = tempValue == null)
             Field("CPU threads", threads, { threads = it }, number = true, supporting = "Try 4. More is not always faster.", error = threadsValue == null)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text("Use the GPU", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Much faster at reading long prompts on phones with a Snapdragon (Adreno) GPU. Turns itself off if it ever stops the app.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = useGpu, onCheckedChange = { useGpu = it })
+            }
             SectionLabel("Personality")
             OutlinedTextField(
                 value = persona, onValueChange = { persona = it }, label = { Text("System prompt") },
@@ -82,7 +94,7 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
                 enabled = valid,
                 onClick = {
                     actions.saveSettings(
-                        AppSettings(s.defaultModel, ctxValue!!, tempValue!!, threadsValue!!, persona.trim()),
+                        AppSettings(s.defaultModel, ctxValue!!, tempValue!!, threadsValue!!, useGpu, persona.trim()),
                         token,
                     )
                 },

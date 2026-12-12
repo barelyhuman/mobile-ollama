@@ -63,7 +63,11 @@ android {
     packaging {
         // The model engine finds its per-CPU backend libraries (libggml-cpu-*.so) by listing the app's native library
         // folder, so they must be extracted to disk at install time instead of being read from inside the APK.
-        jniLibs { useLegacyPackaging = true }
+        jniLibs {
+            useLegacyPackaging = true
+            // Only a link-time stub. The phone's own libOpenCL.so must be the one that loads, never a copy from the APK.
+            excludes += "**/libOpenCL.so"
+        }
     }
     buildFeatures {
         compose = true

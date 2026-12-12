@@ -23,14 +23,19 @@ static jbyteArray to_bytes(JNIEnv * env, const std::string & s) {
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_barelyhuman_kamal_engine_JniApi_nativeInit(JNIEnv * env, jobject, jbyteArray dir) {
-    kamal_backend_init(to_string(env, dir));
+Java_com_barelyhuman_kamal_engine_JniApi_nativeInit(JNIEnv * env, jobject, jbyteArray dir, jbyteArray cache_dir) {
+    kamal_backend_init(to_string(env, dir), to_string(env, cache_dir));
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_barelyhuman_kamal_engine_JniApi_nativeBackendLog(JNIEnv * env, jobject) {
+    return to_bytes(env, kamal_backend_log());
 }
 
 extern "C" JNIEXPORT jlong JNICALL
-Java_com_barelyhuman_kamal_engine_JniApi_nativeLoad(JNIEnv * env, jobject, jbyteArray path, jint n_ctx, jint threads) {
+Java_com_barelyhuman_kamal_engine_JniApi_nativeLoad(JNIEnv * env, jobject, jbyteArray path, jint n_ctx, jint threads, jboolean use_gpu) {
     std::string error;
-    kamal_engine * e = kamal_load(to_string(env, path), n_ctx, threads, error);
+    kamal_engine * e = kamal_load(to_string(env, path), n_ctx, threads, use_gpu == JNI_TRUE, error);
     if (!e) {
         jclass cls = env->FindClass("com/barelyhuman/kamal/engine/EngineException");
         env->ThrowNew(cls, error.c_str());

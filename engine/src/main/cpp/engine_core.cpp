@@ -9,6 +9,8 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <vector>
 
@@ -21,16 +23,39 @@ struct kamal_engine {
     std::atomic<bool>         abort{false};
 };
 
+static std::mutex g_log_mutex;
+static std::string g_backend_log;
+
+static bool is_backend_line(const char * text) {
+    static const char * keywords[] = {"offload", "OpenCL", "Adreno", "ggml_opencl", "device", "backend", "GPU", "Vulkan", "CPU buffer", "model buffer"};
+    for (const char * k : keywords) if (strstr(text, k)) return true;
+    return false;
+}
+
 static void log_to_stderr(enum ggml_log_level level, const char * text, void *) {
-    // Warnings and errors only: the default info output is very chatty.
+    // Warnings and errors to stderr: the default info output is very chatty. The few info lines about which
+    // device the model went to are kept so the app can show them (bounded, so a long session cannot grow it).
     if (level >= GGML_LOG_LEVEL_WARN) {
         fputs(text, stderr);
     }
+    if (level >= GGML_LOG_LEVEL_INFO && is_backend_line(text)) {
+        std::lock_guard<std::mutex> lock(g_log_mutex);
+        if (g_backend_log.size() < 6000) g_backend_log += text;
+    }
 }
 
-void kamal_backend_init(const std::string & backend_dir) {
+std::string kamal_backend_log() {
+    std::lock_guard<std::mutex> lock(g_log_mutex);
+    return g_backend_log;
+}
+
+void kamal_backend_init(const std::string & backend_dir, const std::string & cache_dir) {
     static std::once_flag once;
     std::call_once(once, [&] {
+        if (!cache_dir.empty()) {
+            // Compiling the GPU kernels takes seconds; the driver backend keeps the result in this folder.
+            setenv("GGML_OPENCL_KERNEL_CACHE_DIR", cache_dir.c_str(), 1);
+        }
         llama_log_set(log_to_stderr, nullptr);
         if (backend_dir.empty()) {
             ggml_backend_load_all();
@@ -41,9 +66,11 @@ void kamal_backend_init(const std::string & backend_dir) {
     });
 }
 
-kamal_engine * kamal_load(const std::string & path, int n_ctx, int n_threads, std::string & error) {
+kamal_engine * kamal_load(const std::string & path, int n_ctx, int n_threads, bool use_gpu, std::string & error) {
     auto * e = new kamal_engine();
     llama_model_params mp = llama_model_default_params();
+    // The default is "all layers on any GPU there is"; say 0 explicitly when the GPU is switched off.
+    mp.n_gpu_layers = use_gpu ? -1 : 0;
     e->model = llama_model_load_from_file(path.c_str(), mp);
     if (!e->model) {
         error = "Could not read the model file (is it a valid GGUF?)";

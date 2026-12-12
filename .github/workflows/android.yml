@@ -52,6 +52,9 @@ jobs:
           unzip -l "$apk" | grep -E "lib/arm64-v8a/libkamal_engine.so"
           unzip -l "$apk" | grep -E "lib/arm64-v8a/libllama.so"
           unzip -l "$apk" | grep -E "lib/arm64-v8a/libggml-cpu-.*\.so" | head -3
+          unzip -l "$apk" | grep -E "lib/arm64-v8a/libggml-opencl.so"
+          # Only a link-time stub: shipping it would shadow the phone's own OpenCL driver and break the GPU path.
+          if unzip -l "$apk" | grep -E "libOpenCL.so"; then echo "libOpenCL.so must not be in the APK"; exit 1; fi
           if unzip -l "$apk" | grep -E "lib/(armeabi-v7a|x86|x86_64)/"; then echo "unexpected ABI in the APK"; exit 1; fi
 
       - name: Upload test and lint reports

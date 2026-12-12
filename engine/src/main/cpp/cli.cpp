@@ -27,7 +27,7 @@ int main(int argc, char ** argv) {
     }
     kamal_backend_init("");
     std::string err;
-    kamal_engine * e = kamal_load(model, ctx, 4, err);
+    kamal_engine * e = kamal_load(model, ctx, 4, false, err);
     if (!e) { fprintf(stderr, "load failed: %s\n", err.c_str()); return 1; }
     const std::string messages = "[{\"role\":\"system\",\"content\":\"You are a helpful assistant.\"},{\"role\":\"user\",\"content\":\"" + esc(user) + "\"}]";
     const std::string result = kamal_chat(e, messages, tools, 0.0f, 200, think, [](const std::string & p) { fputs(p.c_str(), stdout); fflush(stdout); return true; });

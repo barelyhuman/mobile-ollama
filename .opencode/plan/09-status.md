@@ -20,6 +20,15 @@ Closing the app ends the process (the one sure way to stop native inference mid-
 going until Android freezes or kills the process), and a stuck native call that the Stop button cannot interrupt (swipe away).
 Possible follow-ups: also engage on `onTrimMemory(RUNNING_CRITICAL)`; a watchdog that offers "Force stop" if Stop takes > N s.
 
+## GPU (added)
+llama.cpp OpenCL backend for Adreno (Adreno 810 / Snapdragon 7s Gen 3 is on llama.cpp's verified list; Q4_K/Q6_K supported). Built with
+the Khronos headers and a link-time stub libOpenCL.so that is NOT shipped (the phone's driver loads at run time; manifest
+`uses-native-library libOpenCL.so required=false`, packaging excludes it, CI fails if it appears). `n_gpu_layers` is -1 (all) when
+"Use the GPU" is on, 0 when off. A failed GPU load falls back to the CPU; `GpuGuard` marker detects a crash/OOM kill during GPU use and
+turns the GPU off on the next start. The driver's compiled-kernel cache is pointed at the app cache dir (deliberate exception to the
+no-caching rule: kernels would otherwise be recompiled on every model load). Unverified on a real Adreno: speed, RAM (GPU holds its own
+copy of the weights), correctness of output.
+
 ## Not done / next
 1. Run on the Edge 70 Pro: tokens/s, load time, memory, thermals; try a 4B Q4 model. (Cannot be measured on the build VM.)
 2. Show Think reasoning (engine already returns `reasoning`; `LlamaModelClient` drops it) and add a Think toggle in Settings/chat.

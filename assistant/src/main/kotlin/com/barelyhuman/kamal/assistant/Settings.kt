@@ -12,6 +12,8 @@ data class AppSettings(
     val temperature: Double = 0.7,
     /** CPU threads used for generation. */
     val threads: Int = 4,
+    /** Run the model on the GPU when the phone has a supported one. Turns itself off if it ever stops the app. */
+    val useGpu: Boolean = true,
     /** Replaces the built-in persona when not blank. */
     val systemPrompt: String = "",
 ) {

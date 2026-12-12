@@ -6,8 +6,11 @@ package com.barelyhuman.kamal.engine
  * tested on the JVM with a fake.
  */
 interface NativeApi {
-    /** Loads the model and returns a handle. Throws [EngineException] if it cannot. */
-    fun load(path: String, contextTokens: Int, threads: Int): Long
+    /** Loads the model and returns a handle. [gpu] puts the layers on the GPU when there is one. Throws [EngineException] if it cannot. */
+    fun load(path: String, contextTokens: Int, threads: Int, gpu: Boolean = false): Long
+
+    /** What the backends said while loading: which devices were found and how many layers went to the GPU. */
+    fun backendLog(): String = ""
 
     /**
      * Applies the model's chat template to [messagesJson] (and [toolsJson], `[]` for none), generates, and calls
@@ -35,23 +38,30 @@ object JniApi : NativeApi {
 
     @Volatile private var ready = false
 
-    /** [nativeLibDir] is where the per-CPU ggml backend libraries are installed (ApplicationInfo.nativeLibraryDir). */
-    @Synchronized fun init(nativeLibDir: String) {
+    /**
+     * [nativeLibDir] is where the per-CPU and GPU backend libraries are installed (ApplicationInfo.nativeLibraryDir).
+     * [kernelCacheDir] is a folder the app may write, where the GPU driver keeps its compiled kernels so they are not
+     * rebuilt (it takes seconds) every time a model loads.
+     */
+    @Synchronized fun init(nativeLibDir: String, kernelCacheDir: String) {
         if (ready) return
-        nativeInit(nativeLibDir.toByteArray(Charsets.UTF_8))
+        nativeInit(nativeLibDir.toByteArray(Charsets.UTF_8), kernelCacheDir.toByteArray(Charsets.UTF_8))
         ready = true
     }
 
-    private external fun nativeInit(dir: ByteArray)
-    private external fun nativeLoad(path: ByteArray, contextTokens: Int, threads: Int): Long
+    private external fun nativeInit(dir: ByteArray, cacheDir: ByteArray)
+    private external fun nativeBackendLog(): ByteArray
+    private external fun nativeLoad(path: ByteArray, contextTokens: Int, threads: Int, gpu: Boolean): Long
     private external fun nativeChat(handle: Long, messages: ByteArray, tools: ByteArray, temperature: Float, maxTokens: Int, think: Boolean, callback: BytesCallback): ByteArray
     private external fun nativeInterrupt(handle: Long)
     private external fun nativeFree(handle: Long)
 
-    override fun load(path: String, contextTokens: Int, threads: Int): Long {
+    override fun load(path: String, contextTokens: Int, threads: Int, gpu: Boolean): Long {
         check(ready) { "JniApi.init must be called first" }
-        return nativeLoad(path.toByteArray(Charsets.UTF_8), contextTokens, threads)
+        return nativeLoad(path.toByteArray(Charsets.UTF_8), contextTokens, threads, gpu)
     }
+
+    override fun backendLog(): String = String(nativeBackendLog(), Charsets.UTF_8)
 
     override fun chat(handle: Long, messagesJson: String, toolsJson: String, temperature: Float, maxTokens: Int, think: Boolean, onPiece: PieceCallback): String =
         String(

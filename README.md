@@ -10,6 +10,7 @@ Formerly "Mobile Ollama" and, until the rewrite, a coding agent that talked to O
 
 - **Runs open models on the phone.** Any GGUF model from Hugging Face, through [llama.cpp](https://github.com/ggml-org/llama.cpp)
   built into the app (arm64 only). The model's own chat template is used, so most chat and reasoning models just work.
+- **Uses the GPU when it can.** On a Snapdragon phone the Adreno GPU runs the model through llama.cpp's OpenCL backend (Settings: "Use the GPU"). If it cannot load there it falls back to the CPU, and if it ever takes the app down it turns itself off.
 - **Finds and downloads models in the app.** Search Hugging Face, see each file's size and quantization and whether it fits
   your phone's RAM, download with progress. Downloads resume and are checked against Hugging Face's SHA-256 before use.
 - **Web search and reading pages** with no key (DuckDuckGo's plain page). Addresses on the phone or its local network are
@@ -38,7 +39,7 @@ Android 8+ on a 64-bit ARM phone. A 4B-parameter model in 4-bit quantization (ab
 - [ ] Rendering Markdown in replies
 
 Deliberately not done yet, to keep the first version simple: no caching of any kind (the model is loaded for each reply and the
-prompt is re-read every turn; the Hugging Face catalog is fetched fresh), no GPU backends, CPU only. See `.opencode/plan/`.
+prompt is re-read every turn; the Hugging Face catalog is fetched fresh), no KV reuse between replies. See `.opencode/plan/`.
 
 ## Building
 

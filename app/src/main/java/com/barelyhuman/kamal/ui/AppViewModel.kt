@@ -35,6 +35,7 @@ import com.barelyhuman.kamal.assistant.titleFrom
 import com.barelyhuman.kamal.assistant.toolStatusFor
 import com.barelyhuman.kamal.data.AppLog
 import com.barelyhuman.kamal.data.KeystoreSecretStore
+import com.barelyhuman.kamal.data.GpuGuard
 import com.barelyhuman.kamal.data.KillSwitch
 import com.barelyhuman.kamal.data.LegacyMachines
 import com.barelyhuman.kamal.data.PrefsSettingsStore
@@ -63,7 +64,10 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 /** A model loaded into memory for the length of one reply. Closing it frees the memory. */
-interface LoadedModel : ModelClient, AutoCloseable
+interface LoadedModel : ModelClient, AutoCloseable {
+    /** What the engine said about where the model went (devices found, layers on the GPU). For the log. */
+    val backend: String get() = ""
+}
 
 /** Everything the ViewModel needs from outside, so tests can run it on the JVM with a scripted model. */
 class AppDeps(
@@ -74,7 +78,9 @@ class AppDeps(
     val hub: (token: String?) -> HuggingFaceClient = { token -> HuggingFaceClient(token = { token }) },
     val downloader: (HuggingFaceClient) -> Downloader = { Downloader(it) },
     /** Loads a model file into memory. Slow (seconds) and blocking. */
-    val loadModel: (file: File, settings: AppSettings) -> LoadedModel,
+    val loadModel: (file: File, settings: AppSettings, gpu: Boolean) -> LoadedModel,
+    /** Remembers that the GPU is in use, so a crash or kill while it was can be noticed on the next start. */
+    val gpuGuard: GpuGuard = GpuGuard(File.createTempFile("gpu", ".guard").also { it.delete() }),
     /** The tools offered to the model for one thread. */
     val tools: (memory: Memory) -> List<Tool> = { memoryTools(it) },
     val totalRamBytes: () -> Long = { 0 },
@@ -97,12 +103,15 @@ class AppDeps(
                 settings = PrefsSettingsStore(context),
                 secrets = secrets,
                 store = ModelStore(File(context.filesDir, "models")),
-                loadModel = { file, s ->
-                    // First use loads the native libraries (and tells them where the per-CPU backends are installed).
-                    JniApi.init(context.applicationInfo.nativeLibraryDir)
-                    val engine = LlamaEngine(JniApi, file.path, s.numCtx, s.threads)
+                gpuGuard = GpuGuard(File(context.filesDir, "gpu-in-use")),
+                loadModel = { file, s, gpu ->
+                    // First use loads the native libraries (and tells them where the per-CPU and GPU backends are installed,
+                    // and where the GPU driver may keep its compiled kernels so they are not rebuilt on every load).
+                    JniApi.init(context.applicationInfo.nativeLibraryDir, File(context.cacheDir, "gpu-kernels").also { it.mkdirs() }.path)
+                    val engine = LlamaEngine(JniApi, file.path, s.numCtx, s.threads, gpu)
                     val client = LlamaModelClient(engine, temperature = s.temperature.toFloat())
                     object : LoadedModel, ModelClient by client {
+                        override val backend: String get() = engine.backendLog
                         override fun close() = engine.close()
                     }
                 },
@@ -159,6 +168,8 @@ class AppViewModel(
         if (running.isNotEmpty()) log("kill", "closing the app; stopping replies in ${running.size} thread(s)")
         // Written now, not by the run's own cleanup, which would not get to finish before the process ends.
         running.forEach { deps.threads.setRun(it, RunState.Stopped) }
+        // Closing the app on purpose is not the GPU's fault.
+        deps.gpuGuard.disarm()
         runs.values.forEach { it.job?.cancel() }
         downloadJobs.values.forEach { it.cancel() }
     }
@@ -173,8 +184,18 @@ class AppViewModel(
         // A reply on this phone cannot have survived the process ending.
         deps.threads.interruptRunning()
         val threads = deps.threads.list()
+        var settings = deps.settings.load().coerced()
+        var notice: String? = null
+        if (deps.gpuGuard.wasInterrupted()) {
+            // The app died while the model was on the GPU (a crash or the system running out of memory): turn it off.
+            deps.gpuGuard.disarm()
+            settings = settings.copy(useGpu = false).also { deps.settings.save(it) }
+            notice = "The GPU stopped the app last time, so it was turned off. You can try it again in Settings."
+            log("gpu", "the previous run ended while the GPU was in use; GPU turned off")
+        }
         return UiState(
-            settings = deps.settings.load().coerced(),
+            error = notice,
+            settings = settings,
             hfToken = deps.secrets.get(HF_TOKEN_SECRET).orEmpty(),
             threads = threads,
             threadStatus = threads.mapNotNull { m -> statusOf(m, null)?.let { m.id to it } }.toMap(),
@@ -302,16 +323,19 @@ class AppViewModel(
                 return@launchRun
             }
             val loadStart = System.nanoTime()
+            var gpu = settings.useGpu
             val model = try {
-                withContext(ioDispatcher) { deps.loadModel(file, settings) }
+                loadWithFallback(file, settings, gpu).also { gpu = it.second }.first
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 deps.log?.error("model", "loading ${file.name} failed", e)
+                deps.gpuGuard.disarm()
                 fail(id, run, "Could not load the model: ${describe(e)}")
                 return@launchRun
             }
-            log("model", "loaded ${file.name} (${humanSize(file.length())}, context ${settings.numCtx}, ${settings.threads} threads) in ${secs((System.nanoTime() - loadStart) / 1_000_000)}")
+            log("model", "loaded ${file.name} (${humanSize(file.length())}, context ${settings.numCtx}, ${settings.threads} threads, ${if (gpu) "GPU" else "CPU"}) in ${secs((System.nanoTime() - loadStart) / 1_000_000)}")
+            model.backend.lines().filter { it.isNotBlank() }.take(12).forEach { log("backend", it.trim()) }
             model.use {
                 val prompt = { DefaultPrompt.build(memory.read(), settings.systemPrompt) }
                 val loop = AgentLoop(
@@ -320,9 +344,33 @@ class AppViewModel(
                     permissions = PermissionPolicy(Approver.AllowAll),
                     config = AgentConfig(systemPrompt = prompt(), systemPromptProvider = prompt, contextCharBudget = settings.contextCharBudget()),
                 )
-                loop.run(history) { event -> onEvent(id, event) }
+                try {
+                    loop.run(history) { event -> onEvent(id, event) }
+                } finally {
+                    // Reached after a normal end, an error or a Stop; not after a crash or a kill, which is the point.
+                    deps.gpuGuard.disarm()
+                }
             }
         }
+    }
+
+    /**
+     * Loads on the GPU if asked to, and on the CPU if that fails (no usable GPU driver, not enough memory for the GPU
+     * copy). Returns the model and whether it ended up on the GPU. While the GPU is in use the guard is armed.
+     */
+    private suspend fun loadWithFallback(file: File, settings: AppSettings, wantGpu: Boolean): Pair<LoadedModel, Boolean> {
+        if (wantGpu) {
+            deps.gpuGuard.arm()
+            try {
+                return withContext(ioDispatcher) { deps.loadModel(file, settings, true) } to true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                deps.gpuGuard.disarm()
+                deps.log?.error("model", "loading ${file.name} on the GPU failed; using the CPU", e)
+            }
+        }
+        return withContext(ioDispatcher) { deps.loadModel(file, settings, false) } to false
     }
 
     private fun fail(id: String, run: ThreadRun, message: String) {

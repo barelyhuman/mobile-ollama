@@ -10,11 +10,17 @@
 struct kamal_engine;
 
 // Call once before loading. backend_dir: where the ggml backend libraries live (the app's native
-// library folder on Android); empty to use the default search path.
-void kamal_backend_init(const std::string & backend_dir);
+// library folder on Android); empty to use the default search path. cache_dir: a folder the process
+// may write, where the GPU driver's compiled kernels are kept (empty: none).
+void kamal_backend_init(const std::string & backend_dir, const std::string & cache_dir = "");
 
+// What the backends reported while loading (which devices were found, how many layers went to the
+// GPU). For the app's log: it is the only way to see from a phone whether the GPU was used.
+std::string kamal_backend_log();
+
+// use_gpu: put all layers on the GPU when a GPU backend is available; false keeps everything on the CPU.
 // Returns nullptr and sets error if the model cannot be loaded.
-kamal_engine * kamal_load(const std::string & path, int n_ctx, int n_threads, std::string & error);
+kamal_engine * kamal_load(const std::string & path, int n_ctx, int n_threads, bool use_gpu, std::string & error);
 
 // Runs one chat turn. on_piece gets visible text as it is produced (always whole UTF-8 characters);
 // returning false stops generation. The return value is JSON:

@@ -34,8 +34,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.coroutineContext
 
 /** A model held in memory. Loading is slow, so one instance is made per chat model and closed when it is no longer needed. */
-class LlamaEngine(private val api: NativeApi, val modelPath: String, contextTokens: Int, threads: Int) : AutoCloseable {
-    private val handle: Long = api.load(modelPath, contextTokens, threads)
+class LlamaEngine(private val api: NativeApi, val modelPath: String, contextTokens: Int, threads: Int, val gpu: Boolean = false) : AutoCloseable {
+    private val handle: Long = api.load(modelPath, contextTokens, threads, gpu)
+
+    /** What the backends reported while this model loaded (devices found, layers on the GPU). */
+    val backendLog: String get() = api.backendLog()
     @Volatile private var closed = false
 
     fun chat(messagesJson: String, toolsJson: String, temperature: Float, maxTokens: Int, think: Boolean, onPiece: PieceCallback): String {
