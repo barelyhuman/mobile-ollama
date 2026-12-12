@@ -19,6 +19,8 @@ android {
         // CI passes these when building a tagged release (see .github/workflows/release.yml); local builds keep the defaults.
         versionCode = providers.gradleProperty("KAMAL_VERSION_CODE").orNull?.toInt() ?: 1
         versionName = providers.gradleProperty("KAMAL_VERSION_NAME").orNull ?: "0.1.0"
+        // Models only run on 64-bit ARM. This also drops the other ABIs' libraries that Compose brings along.
+        ndk { abiFilters += "arm64-v8a" }
     }
 
     // One fixed debug key, so every build (local or CI) has the same signature and installs over the last one.
@@ -57,6 +59,11 @@ android {
     }
     kotlinOptions {
         jvmTarget = "17"
+    }
+    packaging {
+        // The model engine finds its per-CPU backend libraries (libggml-cpu-*.so) by listing the app's native library
+        // folder, so they must be extracted to disk at install time instead of being read from inside the APK.
+        jniLibs { useLegacyPackaging = true }
     }
     buildFeatures {
         compose = true

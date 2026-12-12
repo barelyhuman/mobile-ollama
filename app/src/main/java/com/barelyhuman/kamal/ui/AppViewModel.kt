@@ -92,6 +92,8 @@ class AppDeps(
                 secrets = secrets,
                 store = ModelStore(File(context.filesDir, "models")),
                 loadModel = { file, s ->
+                    // First use loads the native libraries (and tells them where the per-CPU backends are installed).
+                    JniApi.init(context.applicationInfo.nativeLibraryDir)
                     val engine = LlamaEngine(JniApi, file.path, s.numCtx, s.threads)
                     val client = LlamaModelClient(engine, temperature = s.temperature.toFloat())
                     object : LoadedModel, ModelClient by client {
