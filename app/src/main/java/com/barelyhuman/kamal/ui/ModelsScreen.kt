@@ -30,6 +30,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.barelyhuman.kamal.models.Fit
+import com.barelyhuman.kamal.models.FileKind
+import com.barelyhuman.kamal.models.splitPart
 import com.barelyhuman.kamal.models.HfFile
 import com.barelyhuman.kamal.models.HfModel
 import com.barelyhuman.kamal.models.ModelStore
@@ -62,7 +64,8 @@ private fun Browse(state: UiState, actions: AppActions) {
             Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(modelLabel(model.fileName), style = MaterialTheme.typography.titleSmall)
-                    Text(humanSize(model.sizeBytes).orEmpty(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val note = listOfNotNull(humanSize(model.sizeBytes), if (model.kind.isChatModel) null else "not a chat model, can be deleted").joinToString(" · ")
+                    Text(note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 TextButton(onClick = { actions.deleteModel(model.fileName) }) {
                     Text("Delete", color = MaterialTheme.kamal.destructive)
@@ -117,23 +120,28 @@ private fun FileRow(repo: String, file: HfFile, state: UiState, actions: AppActi
     val local = ModelStore.localName(repo, file.path)
     val installed = state.installed.any { it.fileName == local }
     val download = state.models.downloads[local]
-    val projector = file.name.contains("mmproj", ignoreCase = true)
+    val kind = file.kind
     val fit = fitFor(file.sizeBytes, state.totalRamBytes)
     Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(file.name, style = MaterialTheme.typography.titleSmall)
         val note = listOfNotNull(
             file.quant, humanSize(file.sizeBytes),
-            if (projector) "vision add-on, not usable alone" else when (fit) {
-                Fit.Good -> "fits this phone"
-                Fit.Tight -> "may be slow or run out of memory"
-                Fit.TooBig -> "too big for this phone"
+            when (kind) {
+                FileKind.Projector -> "vision add-on, not a chat model"
+                FileKind.Helper -> "speed-up helper, not a chat model"
+                FileKind.SplitPart -> splitPart(file.name)?.let { (i, n) -> "part $i of $n: models split over several files are not supported yet" }
+                FileKind.Model -> when (fit) {
+                    Fit.Good -> "fits this phone"
+                    Fit.Tight -> "may be slow or run out of memory"
+                    Fit.TooBig -> "too big for this phone"
+                }
             },
         ).joinToString(" · ")
         Text(note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         when {
             download != null -> DownloadRow(download, actions)
             installed -> Text("Downloaded", style = MaterialTheme.typography.labelLarge)
-            !projector -> TextButton(onClick = { actions.download(repo, file) }) { Text("Download") }
+            kind.isChatModel -> TextButton(onClick = { actions.download(repo, file) }) { Text(if (fit == Fit.TooBig) "Download anyway" else "Download") }
         }
     }
 }

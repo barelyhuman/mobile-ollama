@@ -150,3 +150,26 @@ class ModelsTest {
     private fun sha(data: ByteArray) =
         java.security.MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
 }
+
+class FileKindTest {
+    @org.junit.Test fun `chat models, add-ons and shards are told apart`() {
+        assertEquals(FileKind.Model, fileKind("Qwen3-4B-Q4_K_M.gguf"))
+        assertEquals(FileKind.Model, fileKind("UD-Q4_K_M/Qwen4-8B-UD-Q4_K_M.gguf"))
+        assertEquals(FileKind.Projector, fileKind("mmproj-F16.gguf"))
+        assertEquals(FileKind.Helper, fileKind("MTP/mtp-Qwen4-35B-A3B-Q6_K.gguf"))
+        assertEquals(FileKind.Helper, fileKind("mtp-Qwen4-35B-A3B-BF16.gguf"))
+        assertEquals(FileKind.Helper, fileKind("MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf"))
+        assertEquals(FileKind.Helper, fileKind("drafter/small-Q8_0.gguf"))
+        assertEquals(FileKind.SplitPart, fileKind("UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"))
+        assertEquals(1 to 2, splitPart("Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"))
+        assertNull(splitPart("Qwen3-4B-Q4_K_M.gguf"))
+    }
+
+    @org.junit.Test fun `a downloaded file keeps its kind through the local name`() {
+        val local = ModelStore.localName("unsloth/Qwen4-35B-A3B-GGUF", "MTP/mtp-Qwen4-35B-A3B-Q6_K.gguf")
+        assertEquals(FileKind.Helper, LocalModel(local, 1).kind)
+        assertEquals(FileKind.Model, LocalModel(ModelStore.localName("a/b", "m-Q4_K_M.gguf"), 1).kind)
+        assertEquals(FileKind.Helper, HfFile("MTP/mtp-x.gguf", 1, null).kind)
+        assertTrue(!HfFile("mmproj-F16.gguf", 1, null).kind.isChatModel)
+    }
+}

@@ -90,6 +90,20 @@ class ComposerTest {
         assertTrue(more)
     }
 
+    @Test fun `sheet leaves out files that cannot chat`() {
+        rule.setContent {
+            KamalTheme {
+                ModelSheet(
+                    true, listOf(LocalModel("o__r__chat-Q4_K_M.gguf", 1), LocalModel("o__r__mtp-chat-Q6_K.gguf", 1), LocalModel("o__r__mmproj-F16.gguf", 1)),
+                    null, onPick = {}, onGetMore = {}, onDismiss = {},
+                )
+            }
+        }
+        rule.onNodeWithText("chat-Q4_K_M").assertIsDisplayed()
+        rule.onNodeWithText("mtp-chat-Q6_K").assertDoesNotExist()
+        rule.onNodeWithText("mmproj-F16").assertDoesNotExist()
+    }
+
     @Test fun `sheet is absent when not visible`() {
         rule.setContent { KamalTheme { ModelSheet(false, emptyList(), null, {}, {}, {}) } }
         rule.onNodeWithText("Model").assertDoesNotExist()

@@ -19,6 +19,8 @@ data class ChatState(
     val model: String,
     val items: List<ChatItem>,
     val notes: String,
+    /** Speed of the last reply, e.g. "6.2 tok/s". */
+    val speed: String? = null,
 )
 
 /** A model download in progress, or one that failed (kept on screen with its [error] until retried or dismissed). */
@@ -57,4 +59,6 @@ data class UiState(
     val models: ModelsState = ModelsState(),
     /** Why the app crashed last time, if it did, so it can be shown and copied. */
     val crash: String? = null,
+    /** Cloud machines the old version of the app created, which may still be running and billing. */
+    val legacyMachines: List<String> = emptyList(),
 )

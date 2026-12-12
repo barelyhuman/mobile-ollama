@@ -27,6 +27,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -120,6 +121,8 @@ class LlamaModelClient(
                 Message.assistant(content, calls.ifEmpty { null }),
                 promptTokens = obj["prompt_tokens"]?.jsonPrimitive?.intOrNull,
                 completionTokens = obj["completion_tokens"]?.jsonPrimitive?.intOrNull,
+                promptMs = obj["prompt_ms"]?.jsonPrimitive?.longOrNull,
+                genMs = obj["gen_ms"]?.jsonPrimitive?.longOrNull,
             )
         }
 

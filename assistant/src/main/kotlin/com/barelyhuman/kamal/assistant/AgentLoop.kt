@@ -27,7 +27,7 @@ sealed interface AgentEvent {
     data class TextDelta(val text: String) : AgentEvent
     data class ToolStarted(val name: String, val args: JsonObject) : AgentEvent
     data class ToolFinished(val name: String, val result: ToolResult) : AgentEvent
-    data class Usage(val step: Int, val promptTokens: Int?, val completionTokens: Int?) : AgentEvent
+    data class Usage(val step: Int, val promptTokens: Int?, val completionTokens: Int?, val promptMs: Long? = null, val genMs: Long? = null) : AgentEvent
     data class Finished(val reason: FinishReason, val error: String? = null) : AgentEvent
 }
 
@@ -76,7 +76,7 @@ class AgentLoop(
             } catch (e: IOException) {
                 return finish(FinishReason.MODEL_ERROR, e.message ?: "model request failed")
             }
-            onEvent(AgentEvent.Usage(steps, reply.promptTokens, reply.completionTokens))
+            onEvent(AgentEvent.Usage(steps, reply.promptTokens, reply.completionTokens, reply.promptMs, reply.genMs))
 
             var assistant = reply.message
             if (assistant.toolCalls.isNullOrEmpty()) {

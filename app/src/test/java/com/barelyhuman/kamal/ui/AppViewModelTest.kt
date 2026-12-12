@@ -13,6 +13,7 @@ import com.barelyhuman.kamal.data.InMemorySecretStore
 import com.barelyhuman.kamal.data.KillSwitch
 import com.barelyhuman.kamal.data.InMemorySettingsStore
 import com.barelyhuman.kamal.models.HfFile
+import com.barelyhuman.kamal.models.LocalModel
 import com.barelyhuman.kamal.models.HuggingFaceClient
 import com.barelyhuman.kamal.models.ModelStore
 import kotlinx.coroutines.CompletableDeferred
@@ -93,6 +94,50 @@ class AppViewModelTest {
         v.newThread()
         assertEquals("b.gguf", v.state.value.chat!!.model)
         assertEquals(Screen.Chat, v.state.value.screen)
+    }
+
+    @Test fun `helper and add-on files are not picked as a chat model`() {
+        val d = deps()
+        install("owner__repo__mtp-Qwen4-35B-A3B-Q6_K.gguf"); install("owner__repo__mmproj-F16.gguf")
+        val v = vm(d)
+        v.newThread()
+        assertEquals(Screen.Models, v.state.value.screen)
+        assertTrue(v.state.value.error!!.contains("None of the downloaded files is a chat model"))
+        assertTrue(threads.list().isEmpty())
+
+        install("owner__repo__Qwen3-4B-Q4_K_M.gguf")
+        v.newThread()
+        assertEquals("owner__repo__Qwen3-4B-Q4_K_M.gguf", v.state.value.chat!!.model)
+    }
+
+    @Test fun `the speed of a reply is shown and cleared by the next message`() {
+        val timed = object : ModelClient {
+            override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, onText: (String) -> Unit) =
+                ModelReply(Message.assistant("hi"), promptTokens = 100, completionTokens = 50, promptMs = 2_000, genMs = 5_000)
+        }
+        val d = deps(model = { timed }); install()
+        val v = vm(d)
+        v.newThread()
+        v.send("one")
+        assertEquals("10.0 tok/s", v.state.value.chat!!.speed)
+        v.send("two")
+        assertEquals("10.0 tok/s", v.state.value.chat!!.speed) // set again by the second reply
+    }
+
+    @Test fun `old cloud machines are listed until dismissed`() {
+        var dismissed = false
+        val d = deps().let {
+            AppDeps(
+                threads = it.threads, settings = it.settings, secrets = it.secrets, store = it.store, loadModel = it.loadModel,
+                legacyMachines = { if (dismissed) emptyList() else listOf("DigitalOcean droplet 1 (\"kamal\")") },
+                dismissLegacyMachines = { dismissed = true },
+            )
+        }
+        val v = vm(d)
+        assertEquals(listOf("DigitalOcean droplet 1 (\"kamal\")"), v.state.value.legacyMachines)
+        v.dismissLegacyNotice()
+        assertTrue(v.state.value.legacyMachines.isEmpty())
+        assertTrue(dismissed)
     }
 
     @Test fun `a reply is shown, saved, titled, and the thread settles`() {

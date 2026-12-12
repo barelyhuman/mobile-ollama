@@ -40,6 +40,7 @@ interface AppActions {
 
     // Diagnostics (sharing and copying need an Activity, so the Activity provides those two)
     fun dismissCrash() {}
+    fun dismissLegacyNotice() {}
     fun shareLog() {}
     fun copyLog() {}
     fun clearLog() {}

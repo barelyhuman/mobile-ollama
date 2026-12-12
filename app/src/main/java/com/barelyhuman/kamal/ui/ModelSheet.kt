@@ -91,13 +91,13 @@ fun ModelSheet(
             ) { Text("Get more models", style = MaterialTheme.typography.labelLarge, color = ink) }
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 when {
-                    models.isEmpty() -> Text(
-                        "No models on this phone yet.",
+                    models.none { it.kind.isChatModel } -> Text(
+                        "No chat models on this phone yet.",
                         style = MaterialTheme.typography.bodySmall,
                         color = muted,
                         modifier = Modifier.padding(12.dp),
                     )
-                    else -> models.forEach { m ->
+                    else -> models.filter { it.kind.isChatModel }.forEach { m ->
                         val isCurrent = m.fileName == current
                         val note = listOfNotNull(humanSize(m.sizeBytes), if (isCurrent) "current" else null)
                             .joinToString(" · ")

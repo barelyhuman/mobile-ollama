@@ -7,6 +7,7 @@
 #include "sampling.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <mutex>
 #include <vector>
@@ -182,6 +183,9 @@ std::string kamal_chat(kamal_engine * e, const std::string & messages_json, cons
         common_sampler_ptr smpl(common_sampler_init(e->model, sp));
         if (!smpl) return error_json("Could not set up sampling for this model.");
 
+        using clock = std::chrono::steady_clock;
+        const auto t_start = clock::now();
+
         // Prompt, in chunks the context accepts.
         common_batch batch(e->ctx);
         for (int i = 0; i < n_prompt; i += e->n_batch) {
@@ -193,6 +197,7 @@ std::string kamal_chat(kamal_engine * e, const std::string & messages_json, cons
             if (rc != 0) return error_json("The model could not read the conversation (code " + std::to_string(rc) + ").");
         }
 
+        const auto t_prompt_done = clock::now();
         const std::vector<std::string> stops = session.additional_stops();
         std::string raw, sent, pending;
         std::string stop_reason = "length";
@@ -238,6 +243,8 @@ std::string kamal_chat(kamal_engine * e, const std::string & messages_json, cons
         }
         (void) wanted;
 
+        const auto t_end = clock::now();
+        auto ms = [](clock::time_point a, clock::time_point b) { return (long long) std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count(); };
         const common_chat_msg & final_msg = session.finish();
 
         std::string out = "{\"content\":" + json_string(final_msg.content) +
@@ -248,6 +255,7 @@ std::string kamal_chat(kamal_engine * e, const std::string & messages_json, cons
             out += "{\"id\":" + json_string(c.id) + ",\"name\":" + json_string(c.name) + ",\"arguments\":" + json_string(c.arguments) + "}";
         }
         out += "],\"prompt_tokens\":" + std::to_string(n_prompt) + ",\"completion_tokens\":" + std::to_string(n_gen) +
+               ",\"prompt_ms\":" + std::to_string(ms(t_start, t_prompt_done)) + ",\"gen_ms\":" + std::to_string(ms(t_prompt_done, t_end)) +
                ",\"stop\":" + json_string(stop_reason) + "}";
         return out;
     } catch (const std::exception & ex) {

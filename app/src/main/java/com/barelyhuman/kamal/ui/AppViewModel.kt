@@ -36,6 +36,7 @@ import com.barelyhuman.kamal.assistant.toolStatusFor
 import com.barelyhuman.kamal.data.AppLog
 import com.barelyhuman.kamal.data.KeystoreSecretStore
 import com.barelyhuman.kamal.data.KillSwitch
+import com.barelyhuman.kamal.data.LegacyMachines
 import com.barelyhuman.kamal.data.PrefsSettingsStore
 import com.barelyhuman.kamal.data.SecretStore
 import com.barelyhuman.kamal.data.SettingsStore
@@ -80,6 +81,9 @@ class AppDeps(
     val crashReport: () -> String? = { null },
     val clearCrashReport: () -> Unit = {},
     val log: AppLog? = null,
+    /** Lines about cloud machines the old version created (see LegacyMachines), empty once dismissed. */
+    val legacyMachines: () -> List<String> = { emptyList() },
+    val dismissLegacyMachines: () -> Unit = {},
 ) {
     companion object {
         fun production(context: Context): AppDeps {
@@ -110,6 +114,8 @@ class AppDeps(
                 crashReport = crashes::pending,
                 clearCrashReport = crashes::clear,
                 log = log,
+                legacyMachines = { LegacyMachines.read(context) },
+                dismissLegacyMachines = { LegacyMachines.dismiss(context) },
             )
         }
     }
@@ -174,6 +180,7 @@ class AppViewModel(
             installed = deps.store.list(),
             totalRamBytes = deps.totalRamBytes(),
             crash = deps.crashReport(),
+            legacyMachines = deps.legacyMachines(),
         ).also { st ->
             log("app", "started; ${st.threads.size} thread(s), ${st.installed.size} model(s)")
             st.crash?.let { log("crash", "the previous run crashed:\n$it") }
@@ -205,9 +212,11 @@ class AppViewModel(
     override fun newThread() {
         val s = _state.value
         val installed = deps.store.list()
-        val model = installed.firstOrNull { it.fileName == s.settings.defaultModel } ?: installed.firstOrNull()
+        // Only files that can chat: helpers, vision add-ons and shards of split models cannot be loaded on their own.
+        val usable = installed.filter { it.kind.isChatModel }
+        val model = usable.firstOrNull { it.fileName == s.settings.defaultModel } ?: usable.firstOrNull()
         if (model == null) {
-            _state.update { it.copy(screen = Screen.Models, installed = installed, error = "Download a model to start chatting.") }
+            _state.update { it.copy(screen = Screen.Models, installed = installed, error = if (installed.isEmpty()) "Download a model to start chatting." else "None of the downloaded files is a chat model. Download a full model, not a helper or add-on file.") }
             return
         }
         open(deps.threads.create(model.fileName, DEFAULT_TITLE))
@@ -276,7 +285,7 @@ class AppViewModel(
             updateChat { it.copy(title = title) }
         }
         _state.update { it.copy(error = null) }
-        updateChat { it.copy(items = it.items + ChatItem.User(ids.incrementAndGet(), text.trim())) }
+        updateChat { it.copy(items = it.items + ChatItem.User(ids.incrementAndGet(), text.trim()), speed = null) }
         val run = ThreadRun().also { it.items = _state.value.chat!!.items }
         runs[id] = run
         deps.threads.setRun(id, RunState.Running)
@@ -290,6 +299,7 @@ class AppViewModel(
                 fail(id, run, "This thread's model is not on the phone. Pick another one with the model name above the message box.")
                 return@launchRun
             }
+            val loadStart = System.nanoTime()
             val model = try {
                 withContext(ioDispatcher) { deps.loadModel(file, settings) }
             } catch (e: CancellationException) {
@@ -299,6 +309,7 @@ class AppViewModel(
                 fail(id, run, "Could not load the model: ${describe(e)}")
                 return@launchRun
             }
+            log("model", "loaded ${file.name} (${humanSize(file.length())}, context ${settings.numCtx}, ${settings.threads} threads) in ${secs((System.nanoTime() - loadStart) / 1_000_000)}")
             model.use {
                 val prompt = { DefaultPrompt.build(memory.read(), settings.systemPrompt) }
                 val loop = AgentLoop(
@@ -408,7 +419,15 @@ class AppViewModel(
                     updateChat { it.copy(notes = deps.threads.memory(threadId).read()) }
                 }
             }
-            is AgentEvent.Usage -> Unit
+            is AgentEvent.Usage -> {
+                val tokens = e.completionTokens
+                val genMs = e.genMs
+                if (tokens != null && tokens > 0 && genMs != null && genMs > 0) {
+                    val speed = "%.1f tok/s".format(java.util.Locale.US, tokens * 1000.0 / genMs)
+                    log("reply", "read ${e.promptTokens ?: "?"} tokens in ${secs(e.promptMs)}, wrote $tokens in ${secs(genMs)} ($speed)")
+                    if (threadId == activeThread) updateChat { it.copy(speed = speed) }
+                }
+            }
             is AgentEvent.Finished -> {
                 val msg = when (e.reason) {
                     FinishReason.COMPLETED -> null
@@ -533,6 +552,11 @@ class AppViewModel(
 
     // --- diagnostics ---
 
+    override fun dismissLegacyNotice() {
+        deps.dismissLegacyMachines()
+        _state.update { it.copy(legacyMachines = emptyList()) }
+    }
+
     override fun dismissCrash() {
         deps.clearCrashReport()
         _state.update { it.copy(crash = null) }
@@ -546,6 +570,8 @@ class AppViewModel(
     }
 
     fun logText(header: String): String = deps.log?.exportText(header).orEmpty()
+
+    private fun secs(ms: Long?) = if (ms == null) "?" else "%.1fs".format(java.util.Locale.US, ms / 1000.0)
 
     /** A message a person can act on, including the kind of error when it has no message of its own. */
     private fun describe(e: Throwable): String = e.message?.takeIf { it.isNotBlank() } ?: e::class.java.simpleName

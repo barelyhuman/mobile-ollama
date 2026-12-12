@@ -99,6 +99,19 @@ fun ThreadListScreen(state: UiState, actions: AppActions) {
                         }
                     }
                 }
+                if (state.legacyMachines.isNotEmpty()) {
+                    item(key = "legacy") {
+                        Banner {
+                            Text("Earlier versions of Kamal set up cloud machines that may still be running and billing you:", style = MaterialTheme.typography.labelLarge)
+                            state.legacyMachines.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+                            Text(
+                                "This version cannot delete them. Remove them in the DigitalOcean or boxd dashboard.",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            PillButton("Dismiss", actions::dismissLegacyNotice)
+                        }
+                    }
+                }
                 state.error?.let { err ->
                     item(key = "error") {
                         Row(

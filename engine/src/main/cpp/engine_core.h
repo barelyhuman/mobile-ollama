@@ -18,7 +18,7 @@ kamal_engine * kamal_load(const std::string & path, int n_ctx, int n_threads, st
 
 // Runs one chat turn. on_piece gets visible text as it is produced (always whole UTF-8 characters);
 // returning false stops generation. The return value is JSON:
-//   {"content","reasoning","tool_calls":[{"id","name","arguments"}],"prompt_tokens","completion_tokens","stop"}
+//   {"content","reasoning","tool_calls":[{"id","name","arguments"}],"prompt_tokens","completion_tokens","prompt_ms","gen_ms","stop"}
 // or {"error": "..."}.
 std::string kamal_chat(kamal_engine * e, const std::string & messages_json, const std::string & tools_json,
                        float temperature, int max_tokens, bool think,

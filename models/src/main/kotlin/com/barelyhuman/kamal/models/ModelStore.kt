@@ -5,6 +5,9 @@ import java.io.File
 /** A model file on the phone. */
 data class LocalModel(val fileName: String, val sizeBytes: Long) {
     val displayName: String get() = fileName.removeSuffix(".gguf")
+
+    /** Downloads are stored as `owner__repo__file.gguf`; the kind comes from the original file name. */
+    val kind: FileKind get() = fileKind(fileName.substringAfterLast("__"))
 }
 
 /** How comfortably a model should run, judged only from its size against the phone's RAM. */

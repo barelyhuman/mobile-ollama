@@ -89,7 +89,7 @@ fun ChatScreen(state: UiState, actions: AppActions) {
 
     val subtitle = buildString {
         append(modelLabel(chat.model))
-        if (state.running) append(" · replying")
+        if (state.running) append(" · replying") else chat.speed?.let { append(" · $it") }
     }
 
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {

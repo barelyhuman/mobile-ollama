@@ -61,7 +61,7 @@ class LlamaModelClientTest {
 
     @Test fun `text streams to the caller and the reply carries tool calls with object arguments`() = runTest {
         val api = FakeApi(
-            reply = """{"content":"","tool_calls":[{"id":"1","name":"remember","arguments":"{\"note\":\"likes tea\"}"}],"prompt_tokens":12,"completion_tokens":5}""",
+            reply = """{"content":"","tool_calls":[{"id":"1","name":"remember","arguments":"{\"note\":\"likes tea\"}"}],"prompt_tokens":12,"completion_tokens":5,"prompt_ms":1500,"gen_ms":2500}""",
             pieces = listOf("Let me ", "save that"),
         )
         val seen = mutableListOf<String>()
@@ -72,6 +72,8 @@ class LlamaModelClientTest {
         assertEquals("likes tea", call.function.arguments.jsonObject["note"]!!.jsonPrimitive.content)
         assertEquals(12, reply.promptTokens)
         assertEquals(5, reply.completionTokens)
+        assertEquals(1500L, reply.promptMs)
+        assertEquals(2500L, reply.genMs)
     }
 
     @Test fun `an engine error becomes an IOException the loop reports`() = runTest {

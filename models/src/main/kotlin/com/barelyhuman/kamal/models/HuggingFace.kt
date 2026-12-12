@@ -29,6 +29,7 @@ data class HfModel(
 data class HfFile(val path: String, val sizeBytes: Long, val sha256: String?) {
     val name: String get() = path.substringAfterLast('/')
     val quant: String? get() = QUANT.find(name)?.value?.uppercase()
+    val kind: FileKind get() = fileKind(path)
 
     private companion object {
         val QUANT = Regex("""(?i)(?<![A-Za-z0-9])(IQ\d(?:_[A-Z0-9]+)*|Q\d(?:_[A-Z0-9]+)+|F16|BF16|F32)(?![A-Za-z0-9])""")
