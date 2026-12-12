@@ -1,0 +1,23 @@
+# 09 Status (updated 2026-12-12)
+
+Branch `rewrite` (from `main`; `kamal-legacy` tags the old app). Nothing pushed yet.
+
+## Done
+- Reset: runner, bootstrap, evals, remote tooling and docs removed; `agent` became `assistant`.
+- `assistant` (JVM): agent loop with cancellation, tool validation, memory tools, web_search/web_fetch (no key; private/local addresses refused; redirects checked), thread store (JSONL), persona prompt. 71 tests.
+- `models` (JVM): Hugging Face search + GGUF file listing, resumable downloads with Range, SHA-256 check, free-space check, token only to the Hub host, model store, RAM fit. 11 tests.
+- `engine`: C++ over llama.cpp v1.1.1 (pinned submodule) using `common_chat_session` (template, tools, thinking, parsing); JNI with UTF-8 byte arrays; per-CPU ggml backends chosen at run time; interrupt; Kotlin `LlamaEngine`/`LlamaModelClient` (cancel via watcher). Verified on a host build with Qwen3-0.6B: reply, tool call, thinking, emoji. 5 Kotlin tests.
+- `app`: threads list, chat, settings, models screen (installed, HF search, files + fit + progress), model sheet, one-line tool rows, crash/log tools. 57 tests (incl. 13 view-model tests).
+- APK: arm64 only, native libs extracted at install (needed for backend discovery), 14 native libs, lint clean.
+- CI: android.yml (submodules, NDK/CMake install, tests, lint, APK content check, no caches); release.yml (fixed versionCode scheme).
+- Simplicity rule honoured: no caching anywhere (model loaded per reply, prompt re-read each turn, catalog fetched fresh, no CI caches).
+
+## Not done / next
+1. Run on the Edge 70 Pro: tokens/s, load time, memory, thermals; try a 4B Q4 model. (Cannot be measured on the build VM.)
+2. Show Think reasoning (engine already returns `reasoning`; `LlamaModelClient` drops it) and add a Think toggle in Settings/chat.
+3. Markdown rendering in replies; scroll-follow only while at bottom; throttle streaming updates.
+4. Foreground service so replies and downloads survive the app going to the background; downloads currently stop with the process (they resume from the .part file).
+5. Port the old keyboard interaction tests (FakeKeyboard, rotation, click-out/click-in) to the new chat screen.
+6. Release build: enable R8 with JNI keep rules, strip native libs (debug APK is 213 MB because of symbols; stripped native code is ~18 MB), verify signing key matches the CI secret.
+7. Native crash marker (unclean-exit file) since the Java crash handler cannot see SIGSEGV.
+8. Later: vision (mmproj), voice, document Q&A, KV reuse/sessions, GPU backends (all deliberately deferred by the simplicity rule).
