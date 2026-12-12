@@ -28,6 +28,13 @@ class ModelStore(val dir: File) {
         dir.listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".gguf") }
             .map { LocalModel(it.name, it.length()) }.sortedBy { it.fileName }
 
+    /** Downloads that stopped part way (`name.gguf.part`), with how much of each is on disk. They take real space and can be resumed or deleted. */
+    fun partials(): List<LocalModel> =
+        dir.listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".gguf.part") }
+            .map { LocalModel(it.name.removeSuffix(".part"), it.length()) }.sortedBy { it.fileName }
+
+    fun deletePartial(fileName: String): Boolean = safe(fileName)?.let { File(it.parentFile, it.name + ".part").delete() } == true
+
     fun file(fileName: String): File? = safe(fileName)?.takeIf { it.isFile }
 
     fun delete(fileName: String): Boolean = safe(fileName)?.delete() == true

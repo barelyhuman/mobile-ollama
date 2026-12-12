@@ -75,6 +75,23 @@ private fun Browse(state: UiState, actions: AppActions) {
         // Downloads that are not part of an open repository (still running after it was closed, or failed).
         items(m.downloads.values.toList(), key = { "d:" + it.fileName }) { d -> DownloadRow(d, actions) }
 
+        val unfinished = state.partials.filter { it.fileName !in m.downloads }
+        if (unfinished.isNotEmpty()) {
+            item { SectionLabel("Unfinished downloads", Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) }
+            items(unfinished, key = { "p:" + it.fileName }) { partial ->
+                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(modelLabel(partial.fileName), style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "${humanSize(partial.sizeBytes) ?: "0 MB"} saved · open the model on Hugging Face and tap Download to continue",
+                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(onClick = { actions.deletePartial(partial.fileName) }) { Text("Delete", color = MaterialTheme.kamal.destructive) }
+                }
+            }
+        }
+
         item { SectionLabel("Find more on Hugging Face", Modifier.padding(horizontal = 24.dp, vertical = 12.dp)) }
         item {
             OutlinedTextField(
@@ -152,11 +169,14 @@ private fun DownloadRow(d: DownloadState, actions: AppActions) {
         if (d.error != null) {
             Text("${d.label}: ${d.error}", style = MaterialTheme.typography.bodySmall)
             Row {
+                if (d.file != null) TextButton(onClick = { actions.retryDownload(d.fileName) }) { Text("Retry") }
                 TextButton(onClick = { actions.dismissDownloadError(d.fileName) }) { Text("Dismiss") }
             }
         } else {
-            Text("${d.label} · ${(d.progress * 100).toInt()}%", style = MaterialTheme.typography.labelLarge)
+            val size = if (d.total > 0) " · ${humanSize(d.bytes) ?: "0 MB"} of ${humanSize(d.total)}" else ""
+            Text("${d.label} · ${(d.progress * 100).toInt()}%$size", style = MaterialTheme.typography.labelLarge)
             LinearProgressIndicator(progress = { d.progress }, modifier = Modifier.fillMaxWidth())
+            d.note?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             TextButton(onClick = { actions.cancelDownload(d.fileName) }) { Text("Cancel") }
         }
     }

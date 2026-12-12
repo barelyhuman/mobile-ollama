@@ -35,6 +35,10 @@ interface AppActions {
     fun closeRepo() {}
     fun download(repoId: String, file: HfFile) {}
     fun cancelDownload(fileName: String) {}
+    /** Tries a failed download again; it resumes from what is already on disk. */
+    fun retryDownload(fileName: String) {}
+    /** Deletes the leftover of a download that stopped part way. */
+    fun deletePartial(fileName: String) {}
     fun dismissDownloadError(fileName: String) {}
     fun deleteModel(fileName: String) {}
 

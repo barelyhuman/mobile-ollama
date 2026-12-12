@@ -12,6 +12,7 @@ import com.barelyhuman.kamal.assistant.thread.RunState
 import com.barelyhuman.kamal.data.InMemorySecretStore
 import com.barelyhuman.kamal.data.KillSwitch
 import com.barelyhuman.kamal.data.InMemorySettingsStore
+import com.barelyhuman.kamal.models.Downloader
 import com.barelyhuman.kamal.models.HfFile
 import com.barelyhuman.kamal.models.LocalModel
 import com.barelyhuman.kamal.models.HuggingFaceClient
@@ -61,6 +62,7 @@ class AppViewModelTest {
         return AppDeps(
             threads = threads, settings = InMemorySettingsStore(), secrets = InMemorySecretStore(), store = store,
             hub = { hub ?: HuggingFaceClient(token = { it }) },
+            downloader = { Downloader(it, maxRetries = 2, backoffMs = { 0 }) },
             loadModel = { _, _ -> Loaded(model()).also { loaded += it } },
             totalRamBytes = { 8_000_000_000 },
         )
@@ -303,5 +305,35 @@ class AppViewModelTest {
             v.dismissDownloadError(failed.fileName)
             assertTrue(v.state.value.models.downloads.isEmpty())
         }
+    }
+
+    @Test fun `a failed download can be retried and then lands in the list`() = runTest {
+        MockWebServer().use { server ->
+            val data = ByteArray(50_000) { (it % 89).toByte() }
+            val sha = java.security.MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+            server.enqueue(MockResponse().setResponseCode(403))
+            val v = vm(deps(hub = HuggingFaceClient(base = server.url("/"))))
+            val file = HfFile("m-Q4_K_M.gguf", data.size.toLong(), sha)
+            v.download("owner/repo", file)
+            val name = "owner__repo__m-Q4_K_M.gguf"
+            await { v.state.value.models.downloads[name]?.error != null }
+            assertEquals(file, v.state.value.models.downloads[name]!!.file)
+
+            server.enqueue(MockResponse().setBody(Buffer().write(data)))
+            v.retryDownload(name)
+            await { v.state.value.installed.any { it.fileName == name } }
+            assertTrue(v.state.value.models.downloads.isEmpty())
+        }
+    }
+
+    @Test fun `a cancelled download leaves a listed partial file that can be deleted`() {
+        val d = deps()
+        File(store.dir, "owner__repo__big-Q4_K_M.gguf.part").writeBytes(ByteArray(2_000))
+        val v = vm(d)
+        assertEquals(listOf("owner__repo__big-Q4_K_M.gguf" to 2_000L), v.state.value.partials.map { it.fileName to it.sizeBytes })
+        assertTrue(v.state.value.installed.isEmpty())
+        v.deletePartial("owner__repo__big-Q4_K_M.gguf")
+        assertTrue(v.state.value.partials.isEmpty())
+        assertFalse(File(store.dir, "owner__repo__big-Q4_K_M.gguf.part").exists())
     }
 }

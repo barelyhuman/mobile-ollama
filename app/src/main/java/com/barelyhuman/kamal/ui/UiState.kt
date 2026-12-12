@@ -24,7 +24,19 @@ data class ChatState(
 )
 
 /** A model download in progress, or one that failed (kept on screen with its [error] until retried or dismissed). */
-data class DownloadState(val fileName: String, val label: String, val progress: Float, val error: String? = null)
+data class DownloadState(
+    val fileName: String,
+    val label: String,
+    val progress: Float,
+    val error: String? = null,
+    val bytes: Long = 0,
+    val total: Long = 0,
+    /** Set while the download is waiting to try again, e.g. "Connection lost. Retrying (2 of 6)". */
+    val note: String? = null,
+    /** What to download again if this one failed and the person presses Retry. */
+    val repoId: String = "",
+    val file: HfFile? = null,
+)
 
 /** Everything on the Models screen: what is installed is in [UiState.installed], the rest is browsing Hugging Face. */
 data class ModelsState(
@@ -48,6 +60,8 @@ data class UiState(
     val threads: List<ThreadMeta> = emptyList(),
     val threadStatus: Map<String, ThreadStatus> = emptyMap(),
     val installed: List<LocalModel> = emptyList(),
+    /** Downloads that stopped part way and left a .part file taking space; they can be resumed or deleted. */
+    val partials: List<LocalModel> = emptyList(),
     /** The phone's total RAM, used to say whether a model fits. 0 when unknown. */
     val totalRamBytes: Long = 0,
     val chat: ChatState? = null,

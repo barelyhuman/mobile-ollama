@@ -43,6 +43,7 @@ import com.barelyhuman.kamal.data.SettingsStore
 import com.barelyhuman.kamal.engine.JniApi
 import com.barelyhuman.kamal.engine.LlamaEngine
 import com.barelyhuman.kamal.engine.LlamaModelClient
+import com.barelyhuman.kamal.models.DownloadProgress
 import com.barelyhuman.kamal.models.Downloader
 import com.barelyhuman.kamal.models.HfFile
 import com.barelyhuman.kamal.models.HuggingFaceClient
@@ -178,6 +179,7 @@ class AppViewModel(
             threads = threads,
             threadStatus = threads.mapNotNull { m -> statusOf(m, null)?.let { m.id to it } }.toMap(),
             installed = deps.store.list(),
+            partials = deps.store.partials(),
             totalRamBytes = deps.totalRamBytes(),
             crash = deps.crashReport(),
             legacyMachines = deps.legacyMachines(),
@@ -471,7 +473,7 @@ class AppViewModel(
     // --- models ---
 
     override fun openModels() {
-        _state.update { it.copy(screen = Screen.Models, installed = deps.store.list(), models = it.models.copy(repo = null, files = emptyList(), filesError = null)) }
+        _state.update { it.copy(screen = Screen.Models, installed = deps.store.list(), partials = deps.store.partials(), models = it.models.copy(repo = null, files = emptyList(), filesError = null)) }
         if (_state.value.models.results.isEmpty()) searchModels("")
     }
 
@@ -515,24 +517,45 @@ class AppViewModel(
     override fun download(repoId: String, file: HfFile) {
         val name = ModelStore.localName(repoId, file.path)
         if (downloadJobs[name]?.isActive == true) return
-        setDownload(name, DownloadState(name, file.name, 0f))
+        fun state(p: DownloadProgress?, error: String? = null) = DownloadState(
+            name, file.name, p?.fraction ?: 0f, error, p?.bytes ?: 0, p?.total ?: file.sizeBytes, p?.note, repoId, file,
+        )
+        setDownload(name, state(null))
         downloadJobs[name] = viewModelScope.launch(ioDispatcher) {
             try {
                 val hub = deps.hub(_state.value.hfToken.ifBlank { null })
                 deps.downloader(hub)
                     .download(hub.downloadUrl(repoId, file.path), deps.store.target(repoId, file.path), file.sizeBytes, file.sha256)
-                    .collect { p -> setDownload(name, DownloadState(name, file.name, p.fraction)) }
+                    .collect { p ->
+                        if (p.note != null) log("models", "$name: ${p.note}")
+                        setDownload(name, state(p))
+                    }
                 removeDownload(name)
-                _state.update { it.copy(installed = deps.store.list()) }
+                refreshStore()
                 log("models", "downloaded $name")
             } catch (e: CancellationException) {
                 removeDownload(name)
+                refreshStore()
                 throw e
             } catch (e: Throwable) {
                 deps.log?.error("models", "downloading $name failed", e)
-                setDownload(name, DownloadState(name, file.name, 0f, error = describe(e)))
+                setDownload(name, state(null, error = describe(e)))
+                refreshStore()
             }
         }
+    }
+
+    private fun refreshStore() = _state.update { it.copy(installed = deps.store.list(), partials = deps.store.partials()) }
+
+    override fun retryDownload(fileName: String) {
+        val d = _state.value.models.downloads[fileName] ?: return
+        val file = d.file ?: return
+        download(d.repoId, file)
+    }
+
+    override fun deletePartial(fileName: String) {
+        deps.store.deletePartial(fileName)
+        refreshStore()
     }
 
     override fun cancelDownload(fileName: String) { downloadJobs[fileName]?.cancel() }
@@ -541,7 +564,7 @@ class AppViewModel(
 
     override fun deleteModel(fileName: String) {
         deps.store.delete(fileName)
-        _state.update { it.copy(installed = deps.store.list()) }
+        refreshStore()
     }
 
     private fun setDownload(name: String, d: DownloadState) =

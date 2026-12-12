@@ -173,3 +173,87 @@ class FileKindTest {
         assertTrue(!HfFile("mmproj-F16.gguf", 1, null).kind.isChatModel)
     }
 }
+
+class DownloadRetryTest {
+    @get:Rule val tmp = TemporaryFolder()
+    private val data = ByteArray(400_000) { (it % 211).toByte() }
+    private val sha = java.security.MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+
+    private fun downloader(server: MockWebServer, maxRetries: Int = 3, freeSpace: (java.io.File) -> Long = { Long.MAX_VALUE }) =
+        Downloader(HuggingFaceClient(base = server.url("/")), freeSpace = freeSpace, maxRetries = maxRetries, backoffMs = { 0 })
+
+    /** Serves the file honoring Range, except that the first [dropFirst] requests lose the connection part way through. */
+    private fun serving(dropFirst: Int, status: Int? = null) = object : okhttp3.mockwebserver.Dispatcher() {
+        var requests = 0
+        val ranges = mutableListOf<String?>()
+        override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+            requests++
+            ranges += request.getHeader("Range")
+            if (status != null && requests <= dropFirst) return MockResponse().setResponseCode(status)
+            val from = request.getHeader("Range")?.removePrefix("bytes=")?.removeSuffix("-")?.toInt() ?: 0
+            val body = Buffer().write(data.copyOfRange(from, data.size))
+            val r = MockResponse().setResponseCode(if (from > 0) 206 else 200).setBody(body)
+            if (status == null && requests <= dropFirst) r.setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
+            return r
+        }
+    }
+
+    @Test fun `a connection that drops part way is retried and resumes where it stopped`() = runTest {
+        MockWebServer().use { server ->
+            val d = serving(dropFirst = 2).also { server.dispatcher = it }
+            val target = tmp.newFile("m.gguf").also { it.delete() }
+            val progress = downloader(server).download(server.url("/f"), target, data.size.toLong(), sha).toList()
+            assertTrue(data.contentEquals(target.readBytes()))
+            assertEquals(3, d.requests)
+            assertTrue("later attempts ask for the rest", d.ranges.drop(1).all { it != null && it.startsWith("bytes=") })
+            assertEquals(2, progress.count { it.note?.startsWith("Connection lost. Retrying") == true })
+        }
+    }
+
+    @Test fun `a busy server is retried too`() = runTest {
+        MockWebServer().use { server ->
+            val d = serving(dropFirst = 2, status = 503).also { server.dispatcher = it }
+            val target = tmp.newFile("m.gguf").also { it.delete() }
+            val progress = downloader(server).download(server.url("/f"), target, data.size.toLong(), sha).toList()
+            assertEquals(3, d.requests)
+            assertTrue(progress.any { it.note?.startsWith("The server is busy") == true })
+            assertTrue(data.contentEquals(target.readBytes()))
+        }
+    }
+
+    @Test fun `it gives up after the retries are used and keeps the partial file`() = runTest {
+        MockWebServer().use { server ->
+            val d = serving(dropFirst = 100).also { server.dispatcher = it }
+            val target = tmp.newFile("m.gguf").also { it.delete() }
+            val e = runCatching { downloader(server, maxRetries = 2).download(server.url("/f"), target, data.size.toLong(), sha).toList() }.exceptionOrNull()
+            assertTrue(e is java.io.IOException)
+            assertEquals(3, d.requests) // the first try and two retries
+            assertTrue(!target.exists())
+        }
+    }
+
+    @Test fun `errors that retrying cannot fix are not retried`() = runTest {
+        MockWebServer().use { server ->
+            server.dispatcher = serving(dropFirst = 100, status = 403)
+            val target = tmp.newFile("m.gguf").also { it.delete() }
+            val e = runCatching { downloader(server).download(server.url("/f"), target, data.size.toLong(), sha).toList() }.exceptionOrNull() as HuggingFaceException
+            assertEquals(403, e.status)
+            assertEquals(1, server.requestCount)
+
+            val noSpace = runCatching { downloader(server, freeSpace = { 1_000 }).download(server.url("/f"), target, data.size.toLong(), sha).toList() }.exceptionOrNull()
+            assertTrue(noSpace!!.message!!.contains("storage"))
+            assertEquals(1, server.requestCount) // no new request at all
+        }
+    }
+
+    @Test fun `unfinished downloads are listed and can be deleted`() {
+        val store = ModelStore(tmp.newFolder("m"))
+        java.io.File(store.dir, "o__r__a.gguf.part").writeBytes(ByteArray(10))
+        java.io.File(store.dir, "o__r__b.gguf").writeBytes(ByteArray(5))
+        assertEquals(listOf("o__r__a.gguf" to 10L), store.partials().map { it.fileName to it.sizeBytes })
+        assertEquals(listOf("o__r__b.gguf"), store.list().map { it.fileName })
+        assertTrue(store.deletePartial("o__r__a.gguf"))
+        assertTrue(store.partials().isEmpty())
+        assertTrue(!store.deletePartial("../x.gguf"))
+    }
+}
