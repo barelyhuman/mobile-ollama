@@ -1,0 +1,26 @@
+package com.barelyhuman.kamal.assistant
+
+import kotlinx.serialization.Serializable
+
+/** User-configurable options. Everything runs on the phone, so there is no server address or key. */
+@Serializable
+data class AppSettings(
+    /** File name of the default model in the local model store; empty until one is downloaded. */
+    val defaultModel: String = "",
+    /** Context window in tokens. Small on-device models are memory-bound, so the default is modest. */
+    val numCtx: Int = 4_096,
+    val temperature: Double = 0.7,
+    /** Replaces the built-in persona when not blank. */
+    val systemPrompt: String = "",
+) {
+    fun coerced() = copy(
+        defaultModel = defaultModel.trim(),
+        numCtx = numCtx.coerceIn(1_024, 32_768),
+        temperature = temperature.coerceIn(0.0, 2.0),
+    )
+
+    fun validationError(): String? = null
+
+    /** Characters of conversation to send. About 3 characters per token, keeping a quarter of the window for the reply. */
+    fun contextCharBudget() = numCtx * 2
+}
