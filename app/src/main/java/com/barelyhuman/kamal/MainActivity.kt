@@ -19,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.barelyhuman.kamal.data.KillSwitch
 import com.barelyhuman.kamal.ui.AppActions
 import com.barelyhuman.kamal.ui.AppViewModel
 import com.barelyhuman.kamal.ui.ChatScreen
@@ -32,6 +33,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // So that closing the app from the recent apps list ends it, including any model that is running.
+        startService(Intent(this, KillSwitchService::class.java))
         setContent {
             KamalTheme {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -55,6 +58,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        // Closing the app (not rotating it, which also destroys the activity) ends the process and any running model.
+        if (isFinishing) KillSwitch.engage("activity finished")
     }
 
     private fun shareLog(vm: AppViewModel) {

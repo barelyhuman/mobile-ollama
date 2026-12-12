@@ -35,6 +35,7 @@ import com.barelyhuman.kamal.assistant.titleFrom
 import com.barelyhuman.kamal.assistant.toolStatusFor
 import com.barelyhuman.kamal.data.AppLog
 import com.barelyhuman.kamal.data.KeystoreSecretStore
+import com.barelyhuman.kamal.data.KillSwitch
 import com.barelyhuman.kamal.data.PrefsSettingsStore
 import com.barelyhuman.kamal.data.SecretStore
 import com.barelyhuman.kamal.data.SettingsStore
@@ -144,6 +145,22 @@ class AppViewModel(
     @Volatile private var activeThread: String? = null
 
     private fun log(tag: String, message: String) { deps.log?.add(tag, message) }
+
+    /** Runs when the app is being closed, just before its process is killed: record what was stopped. */
+    private val stopForKill: () -> Unit = {
+        val running = runs.keys.toList()
+        if (running.isNotEmpty()) log("kill", "closing the app; stopping replies in ${running.size} thread(s)")
+        // Written now, not by the run's own cleanup, which would not get to finish before the process ends.
+        running.forEach { deps.threads.setRun(it, RunState.Stopped) }
+        runs.values.forEach { it.job?.cancel() }
+        downloadJobs.values.forEach { it.cancel() }
+    }
+
+    init { KillSwitch.register(stopForKill) }
+
+    override fun onCleared() {
+        KillSwitch.unregister(stopForKill)
+    }
 
     private fun initialState(): UiState {
         // A reply on this phone cannot have survived the process ending.

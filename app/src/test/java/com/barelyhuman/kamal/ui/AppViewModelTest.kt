@@ -10,6 +10,7 @@ import com.barelyhuman.kamal.assistant.eval.toolCall
 import com.barelyhuman.kamal.assistant.thread.FileThreadStore
 import com.barelyhuman.kamal.assistant.thread.RunState
 import com.barelyhuman.kamal.data.InMemorySecretStore
+import com.barelyhuman.kamal.data.KillSwitch
 import com.barelyhuman.kamal.data.InMemorySettingsStore
 import com.barelyhuman.kamal.models.HfFile
 import com.barelyhuman.kamal.models.HuggingFaceClient
@@ -149,6 +150,37 @@ class AppViewModelTest {
         assertFalse(v.state.value.running)
         assertEquals(RunState.Stopped, threads.meta(v.state.value.chat!!.threadId)!!.runState)
         assertTrue(loaded.single().closed)
+    }
+
+    @Test fun `closing the app stops a running reply, records it, and kills the process`() = runTest {
+        val originalKill = KillSwitch.kill
+        val kills = mutableListOf<String>()
+        KillSwitch.kill = { kills += "kill" }
+        try {
+            val gate = CompletableDeferred<Unit>()
+            val blocking = object : ModelClient {
+                override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, onText: (String) -> Unit): ModelReply {
+                    onText("working")
+                    gate.await()
+                    return ModelReply(Message.assistant("never"))
+                }
+            }
+            val d = deps(model = { blocking }); install()
+            val v = vm(d)
+            v.newThread()
+            val id = v.state.value.chat!!.threadId
+            v.send("go")
+            assertTrue(v.state.value.running)
+
+            KillSwitch.engage("test")
+
+            // Recorded before the kill, because the process would not live to finish the run's own cleanup.
+            assertEquals(RunState.Stopped, threads.meta(id)!!.runState)
+            assertEquals(listOf("kill"), kills)
+            assertFalse(v.state.value.running)
+        } finally {
+            KillSwitch.kill = originalKill
+        }
     }
 
     @Test fun `remember saves a note and the notes in the chat follow`() {

@@ -12,6 +12,14 @@ Branch `rewrite` (from `main`; `kamal-legacy` tags the old app). Nothing pushed 
 - CI: android.yml (submodules, NDK/CMake install, tests, lint, APK content check, no caches); release.yml (fixed versionCode scheme).
 - Simplicity rule honoured: no caching anywhere (model loaded per reply, prompt re-read each turn, catalog fetched fresh, no CI caches).
 
+## Kill switch (added)
+Closing the app ends the process (the one sure way to stop native inference mid-calculation and free the model's RAM at once).
+`KillSwitch` (app/data): the view model registers a cleanup that marks running replies Stopped and cancels jobs, then
+`Process.killProcess`. Triggers: `KillSwitchService` (`stopWithTask=false`, `onTaskRemoved`) for a swipe from recents, and
+`MainActivity.onDestroy` when `isFinishing` (not on rotation). Not covered: Home button (app only backgrounded, a reply keeps
+going until Android freezes or kills the process), and a stuck native call that the Stop button cannot interrupt (swipe away).
+Possible follow-ups: also engage on `onTrimMemory(RUNNING_CRITICAL)`; a watchdog that offers "Force stop" if Stop takes > N s.
+
 ## Not done / next
 1. Run on the Edge 70 Pro: tokens/s, load time, memory, thermals; try a 4B Q4 model. (Cannot be measured on the build VM.)
 2. Show Think reasoning (engine already returns `reasoning`; `LlamaModelClient` drops it) and add a Think toggle in Settings/chat.

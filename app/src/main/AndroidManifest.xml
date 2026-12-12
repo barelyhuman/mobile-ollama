@@ -22,6 +22,11 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+        <!-- Notices a swipe away from the recent apps list, and ends the process (see KillSwitch). -->
+        <service
+            android:name=".KillSwitchService"
+            android:exported="false"
+            android:stopWithTask="false" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

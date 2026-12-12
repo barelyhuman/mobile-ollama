@@ -16,6 +16,8 @@ Formerly "Mobile Ollama" and, until the rewrite, a coding agent that talked to O
   refused, so a web page cannot steer the model into probing your router.
 - **Remembers things you ask it to**, per thread, in notes you can read and clear.
 - **Threads** with their own conversation and notes; replies keep going if you leave the chat.
+- **Closing the app kills it.** Swiping Kamal away from recent apps, or closing it, ends the process, so a model that is too
+  heavy for the phone cannot keep running in the background. Replies in progress are recorded as stopped; downloads resume.
 - Everything stays on the phone except the searches and downloads you trigger. Cleartext traffic is off.
 
 ## Install
