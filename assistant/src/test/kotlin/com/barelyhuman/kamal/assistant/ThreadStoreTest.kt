@@ -21,8 +21,8 @@ class ThreadStoreTest {
 
     @Test fun `threads are listed newest activity first`() {
         val s = store()
-        val a = s.create("m", "https://x", "A")
-        val b = s.create("m", "https://x", "B")
+        val a = s.create("m", "A")
+        val b = s.create("m", "B")
         assertEquals(listOf("B", "A"), s.list().map { it.title })
         s.append(a.id, Message.user("hi"))
         assertEquals(listOf("A", "B"), s.list().map { it.title })
@@ -31,7 +31,7 @@ class ThreadStoreTest {
 
     @Test fun `messages round-trip including tool calls and results`() {
         val s = store()
-        val t = s.create("m", "u")
+        val t = s.create("m")
         val call = ToolCall(FunctionCall("read_file", kotlinx.serialization.json.JsonPrimitive("""{"path":"a"}""")))
         val sent = listOf(Message.user("go"), Message.assistant("", listOf(call)), Message.tool("read_file", "1\tx"), Message.assistant("done"))
         sent.forEach { s.append(t.id, it) }
@@ -40,7 +40,7 @@ class ThreadStoreTest {
 
     @Test fun `a torn last line from a killed process is skipped`() {
         val s = store()
-        val t = s.create("m", "u")
+        val t = s.create("m")
         s.append(t.id, Message.user("one"))
         File(tmp.root, "threads/${t.id}/messages.jsonl").appendText("""{"role":"assistant","content":"cut of""")
         assertEquals(listOf(Message.user("one")), s.messages(t.id))
@@ -48,24 +48,21 @@ class ThreadStoreTest {
         assertEquals(listOf("one", "two"), s.messages(t.id).map { it.content })
     }
 
-    @Test fun `threads do not share transcript, notes or workspace`() = runTest {
+    @Test fun `threads do not share transcript or notes`() = runTest {
         val s = store()
-        val a = s.create("m", "u", "A")
-        val b = s.create("m", "u", "B")
+        val a = s.create("m", "A")
+        val b = s.create("m", "B")
         s.append(a.id, Message.user("only in A"))
         s.memory(a.id).write("- A's secret\n")
-        File(s.workspace(a.id), "a.txt").writeText("a")
 
         assertTrue(s.messages(b.id).isEmpty())
         assertEquals("", s.memory(b.id).read())
-        assertFalse(File(s.workspace(b.id), "a.txt").exists())
         assertEquals("- A's secret\n", s.memory(a.id).read())
-        assertTrue(s.workspace(a.id).canonicalPath != s.workspace(b.id).canonicalPath)
     }
 
     @Test fun `delete removes everything and rename keeps the old title for blanks`() {
         val s = store()
-        val t = s.create("m", "u", "Old")
+        val t = s.create("m", "Old")
         s.setTitle(t.id, "  New name ")
         assertEquals("New name", s.meta(t.id)!!.title)
         s.setTitle(t.id, "   ")
@@ -92,7 +89,7 @@ class ThreadStoreTest {
 
     @Test fun `persisted messages rebuild the same chat`() {
         val s = store()
-        val t = s.create("m", "u")
+        val t = s.create("m")
         val call = ToolCall(FunctionCall("list_dir", kotlinx.serialization.json.JsonObject(emptyMap())))
         listOf(Message.user("ls"), Message.assistant("", listOf(call)), Message.tool("list_dir", "a.txt"), Message.assistant("One file."))
             .forEach { s.append(t.id, it) }
@@ -102,21 +99,21 @@ class ThreadStoreTest {
         assertEquals(ToolStatus.Done, (items[1] as ChatItem.ToolCall).status)
     }
 
-    @Test fun `the workspace is saved, and threads saved before it existed are on the device`() {
+    @Test fun `the model can be changed and threads saved with extra fields still load`() {
         val s = store()
-        val remote = s.create("m", "u", workspace = "remote:abc")
-        assertEquals("remote:abc", s.meta(remote.id)!!.workspace)
-        assertEquals("device", s.create("m", "u").workspace)
+        val t = s.create("m")
+        s.setModel(t.id, "other.gguf")
+        assertEquals("other.gguf", s.meta(t.id)!!.model)
         val id = "legacy-thread"
         File(tmp.root, "threads/$id").mkdirs()
-        File(tmp.root, "threads/$id/thread.json").writeText("""{"id":"$id","title":"Old","model":"m","baseUrl":"u","createdAt":1,"updatedAt":2}""")
-        assertEquals("device", s.meta(id)!!.workspace)
+        File(tmp.root, "threads/$id/thread.json").writeText("""{"id":"$id","title":"Old","model":"m","baseUrl":"u","workspace":"device","createdAt":1,"updatedAt":2}""")
+        assertEquals("Old", s.meta(id)!!.title)
     }
 
     @Test fun `renaming keeps a thread where it is in the list and does not count as activity`() {
         val s = store()
-        val a = s.create("m", "u", "A")
-        val b = s.create("m", "u", "B")
+        val a = s.create("m", "A")
+        val b = s.create("m", "B")
         val before = s.meta(a.id)!!.updatedAt
         s.setTitle(a.id, "Renamed")
         assertEquals(before, s.meta(a.id)!!.updatedAt)
@@ -126,15 +123,15 @@ class ThreadStoreTest {
 
     @Test fun `a renamed thread keeps its name after the store is reopened`() {
         val s = store()
-        val t = s.create("m", "u", "Old")
+        val t = s.create("m", "Old")
         s.setTitle(t.id, "New name")
         assertEquals("New name", FileThreadStore(File(tmp.root, "threads")).meta(t.id)!!.title)
     }
 
     @Test fun `run state, unread and the last error are saved without reordering the list`() {
         val s = store()
-        val a = s.create("m", "u", "A")
-        val b = s.create("m", "u", "B")
+        val a = s.create("m", "A")
+        val b = s.create("m", "B")
         val before = s.meta(a.id)!!.updatedAt
         s.setRun(a.id, RunState.Failed, error = "Request failed", unread = true)
         val m = FileThreadStore(File(tmp.root, "threads")).meta(a.id)!! // reopened, so it was really written
@@ -147,7 +144,7 @@ class ThreadStoreTest {
 
     @Test fun `seeing a thread clears the markers but not a live run`() {
         val s = store()
-        val a = s.create("m", "u", "A")
+        val a = s.create("m", "A")
         s.setRun(a.id, RunState.Stopped, unread = true)
         s.markSeen(a.id)
         assertEquals(RunState.Idle, s.meta(a.id)!!.runState)
@@ -159,8 +156,8 @@ class ThreadStoreTest {
 
     @Test fun `a thread still marked running after a restart becomes interrupted`() {
         val s = store()
-        val a = s.create("m", "u", "A")
-        val b = s.create("m", "u", "B")
+        val a = s.create("m", "A")
+        val b = s.create("m", "B")
         s.setRun(a.id, RunState.Running)
         s.setRun(b.id, RunState.Failed, error = "x")
         s.interruptRunning()
@@ -172,7 +169,7 @@ class ThreadStoreTest {
         val s = store()
         val id = "old-thread"
         File(tmp.root, "threads/$id").mkdirs()
-        File(tmp.root, "threads/$id/thread.json").writeText("""{"id":"$id","title":"Old","model":"m","baseUrl":"u","createdAt":1,"updatedAt":2}""")
+        File(tmp.root, "threads/$id/thread.json").writeText("""{"id":"$id","title":"Old","model":"m","createdAt":1,"updatedAt":2}""")
         assertEquals(RunState.Idle, s.meta(id)!!.runState)
         assertFalse(s.meta(id)!!.unread)
     }

@@ -13,6 +13,6 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "kamal"
-include(":assistant")
+include(":assistant", ":models")
 // The runner image builds without an Android SDK.
 if (System.getenv("NO_ANDROID") == null) include(":app")
