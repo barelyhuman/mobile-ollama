@@ -22,3 +22,19 @@ per `0.1.0-beta.N`; the new scheme is higher than all of them.
 
 CI installs the NDK and CMake itself, builds llama.cpp from the `engine/third_party/llama.cpp` submodule (checked out by the
 workflow), builds only `arm64-v8a`, and uses no build caches.
+
+## The bot channel
+
+A `-bot.N` version is an ordinary pre-release, so it stays off the stable channel in Obtainium (it only shows with "include
+prereleases" on) and its version code still rises with `N`. It can be built from any branch, including an open pull request:
+
+```sh
+gh workflow run release.yml --ref <branch> -f version=0.2.0-bot.0   # the first one, with an explicit version
+gh workflow run release.yml --ref <branch> -f version=bot            # every one after: the next -bot.N
+```
+
+`version=bot` finds the highest existing `v*-bot.N` tag and uses the same base version with `N + 1`. Pass a full version
+instead to change the base (for example `0.3.0-bot.0`).
+
+To take a bot build back: `gh release delete v0.2.0-bot.1 --cleanup-tag --yes` removes the release and its tag. The number is
+free to use again, but a phone that already installed it keeps that version code, so prefer a new number over reusing one.

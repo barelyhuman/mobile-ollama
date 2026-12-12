@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Semver version to release, e.g. 0.2.0 or 0.2.0-beta.1 (creates tag v<version> and a GitHub release)"
+        description: "Semver version to release, e.g. 0.2.0 or 0.2.0-beta.1, or just \"bot\" for the next -bot.N after the latest -bot release (creates tag v<version> and a GitHub release)"
         required: true
         type: string
 
@@ -36,6 +36,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="${VERSION#v}"
+          if [[ $version == bot ]]; then
+            # The next build on the bot channel: same base version, next number after the highest existing -bot.N tag.
+            last=$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/v" --paginate -q '.[].ref' \
+              | sed 's#refs/tags/v##' | grep -E -- '-bot\.[0-9]+$' | sort -V | tail -n 1 || true)
+            [[ -n $last ]] || { echo "There is no earlier -bot release to continue from. Pass a full version such as 0.2.0-bot.0"; exit 1; }
+            version="${last%-bot.*}-bot.$(( ${last##*.} + 1 ))"
+            echo "Next bot release: $version"
+          fi
           re='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'
           [[ $version =~ $re ]] || { echo "'$VERSION' is not a valid semver version"; exit 1; }
           if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/v$version" >/dev/null 2>&1; then
