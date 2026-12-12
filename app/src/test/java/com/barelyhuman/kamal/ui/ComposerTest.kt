@@ -12,8 +12,9 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import com.barelyhuman.kamal.agent.ModelInfo
+import com.barelyhuman.kamal.models.LocalModel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -70,20 +71,27 @@ class ComposerTest {
 
     @Test fun `sheet lists models, marks current, and picking calls onPick`() {
         var picked: String? = null
+        var more = false
         rule.setContent {
             KamalTheme {
-                ModelSheet(true, listOf(ModelInfo("a", 65_000_000_000), ModelInfo("b", null)), false, "a", null, { picked = it }, {})
+                ModelSheet(
+                    true, listOf(LocalModel("a__b__model-Q4_K_M.gguf", 2_500_000_000), LocalModel("c.gguf", 0)), "a__b__model-Q4_K_M.gguf",
+                    onPick = { picked = it }, onGetMore = { more = true }, onDismiss = {},
+                )
             }
         }
         rule.onNodeWithText("Model").assertIsDisplayed()
-        rule.onNodeWithText("65 GB · current").assertIsDisplayed()
+        rule.onNodeWithText("model-Q4_K_M").assertIsDisplayed()
+        rule.onNodeWithText("2.5 GB · current").assertIsDisplayed()
         rule.onNodeWithContentDescription("Current model").assertIsDisplayed()
-        rule.onNodeWithText("b").performClick()
-        assertEquals("b", picked)
+        rule.onNodeWithText("c").performClick()
+        assertEquals("c.gguf", picked)
+        rule.onNodeWithText("Get more models").performClick()
+        assertTrue(more)
     }
 
     @Test fun `sheet is absent when not visible`() {
-        rule.setContent { KamalTheme { ModelSheet(false, emptyList(), false, null, null, {}, {}) } }
+        rule.setContent { KamalTheme { ModelSheet(false, emptyList(), null, {}, {}, {}) } }
         rule.onNodeWithText("Model").assertDoesNotExist()
     }
 }

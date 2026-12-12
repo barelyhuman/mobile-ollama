@@ -31,7 +31,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import com.barelyhuman.kamal.agent.ModelInfo
+import com.barelyhuman.kamal.models.LocalModel
 import java.util.Locale
 
 internal fun humanSize(bytes: Long?): String? {
@@ -47,11 +47,10 @@ internal fun humanSize(bytes: Long?): String? {
 @Composable
 fun ModelSheet(
     visible: Boolean,
-    models: List<ModelInfo>,
-    loading: Boolean,
+    models: List<LocalModel>,
     current: String?,
-    error: String?,
     onPick: (String) -> Unit,
+    onGetMore: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     if (!visible) return
@@ -86,35 +85,33 @@ fun ModelSheet(
                 color = muted,
                 modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
             )
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onGetMore).padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) { Text("Get more models", style = MaterialTheme.typography.labelLarge, color = ink) }
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 when {
-                    loading -> repeat(3) {
-                        Box(
-                            Modifier.fillMaxWidth().heightIn(min = 56.dp)
-                                .background(colors.chip, RoundedCornerShape(20.dp)),
-                        )
-                    }
-                    models.isEmpty() || error != null -> Text(
-                        error ?: "No models found.",
+                    models.isEmpty() -> Text(
+                        "No models on this phone yet.",
                         style = MaterialTheme.typography.bodySmall,
                         color = muted,
                         modifier = Modifier.padding(12.dp),
                     )
                     else -> models.forEach { m ->
-                        val isCurrent = m.name == current
-                        val note = listOfNotNull(humanSize(m.size), if (isCurrent) "current" else null)
+                        val isCurrent = m.fileName == current
+                        val note = listOfNotNull(humanSize(m.sizeBytes), if (isCurrent) "current" else null)
                             .joinToString(" · ")
                         Row(
                             Modifier.fillMaxWidth().heightIn(min = 56.dp)
                                 .background(if (isCurrent) colors.fill else colors.raised, RoundedCornerShape(20.dp))
                                 .semantics { selected = isCurrent }
-                                .clickable(role = Role.Button) { onPick(m.name) }
+                                .clickable(role = Role.Button) { onPick(m.fileName) }
                                 .padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-                                Text(m.name, style = MaterialTheme.typography.titleSmall, color = ink)
+                                Text(modelLabel(m.fileName), style = MaterialTheme.typography.titleSmall, color = ink)
                                 if (note.isNotEmpty()) {
                                     Text(
                                         note,
@@ -136,3 +133,6 @@ fun ModelSheet(
         }
     }
 }
+
+/** "owner__repo__file-Q4_K_M.gguf" is stored that way on disk; people see "file-Q4_K_M". */
+fun modelLabel(fileName: String): String = fileName.removeSuffix(".gguf").substringAfterLast("__").ifBlank { fileName }

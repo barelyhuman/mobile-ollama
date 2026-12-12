@@ -1,0 +1,166 @@
+package com.barelyhuman.kamal.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import com.barelyhuman.kamal.models.Fit
+import com.barelyhuman.kamal.models.HfFile
+import com.barelyhuman.kamal.models.HfModel
+import com.barelyhuman.kamal.models.ModelStore
+import com.barelyhuman.kamal.models.fitFor
+
+/** Downloaded models, and a search of Hugging Face for more. Opening a repository lists its GGUF files. */
+@Composable
+fun ModelsScreen(state: UiState, actions: AppActions) {
+    val m = state.models
+    BackHandler { if (m.repo != null) actions.closeRepo() else actions.closeModels() }
+    Column(Modifier.fillMaxSize()) {
+        Header(if (m.repo != null) m.repo else "Models", if (m.repo != null) "Pick a file to download" else null)
+        state.error?.let {
+            Text(it, Modifier.padding(horizontal = 24.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
+        }
+        if (m.repo != null) RepoFiles(state, actions) else Browse(state, actions)
+    }
+}
+
+@Composable
+private fun Browse(state: UiState, actions: AppActions) {
+    val m = state.models
+    var query by rememberSaveable { mutableStateOf(m.query) }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 48.dp)) {
+        item { SectionLabel("On this phone", Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) }
+        if (state.installed.isEmpty()) {
+            item { Muted("Nothing downloaded yet.") }
+        }
+        items(state.installed, key = { "i:" + it.fileName }) { model ->
+            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(modelLabel(model.fileName), style = MaterialTheme.typography.titleSmall)
+                    Text(humanSize(model.sizeBytes).orEmpty(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                TextButton(onClick = { actions.deleteModel(model.fileName) }) {
+                    Text("Delete", color = MaterialTheme.kamal.destructive)
+                }
+            }
+        }
+        // Downloads that are not part of an open repository (still running after it was closed, or failed).
+        items(m.downloads.values.toList(), key = { "d:" + it.fileName }) { d -> DownloadRow(d, actions) }
+
+        item { SectionLabel("Find more on Hugging Face", Modifier.padding(horizontal = 24.dp, vertical = 12.dp)) }
+        item {
+            OutlinedTextField(
+                value = query, onValueChange = { query = it }, singleLine = true,
+                label = { Text("Search GGUF models") },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { actions.searchModels(query) }),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+            )
+        }
+        if (m.searching) item { Muted("Searching…") }
+        m.searchError?.let { err -> item { Muted(err) } }
+        items(m.results, key = { "r:" + it.id }) { repo -> RepoRow(repo) { actions.openRepo(repo.id) } }
+        if (!m.searching && m.searchError == null && m.results.isEmpty()) item { Muted("No results.") }
+    }
+}
+
+@Composable
+private fun RepoRow(repo: HfModel, onClick: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 24.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(repo.id, style = MaterialTheme.typography.titleSmall)
+        Text("${compact(repo.downloads)} downloads · ${compact(repo.likes)} likes", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun RepoFiles(state: UiState, actions: AppActions) {
+    val m = state.models
+    val repo = m.repo ?: return
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 48.dp)) {
+        if (m.filesLoading) item { Muted("Loading files…") }
+        m.filesError?.let { err -> item { Muted(err) } }
+        if (!m.filesLoading && m.filesError == null && m.files.isEmpty()) item { Muted("This repository has no GGUF files.") }
+        items(m.files, key = { it.path }) { file -> FileRow(repo, file, state, actions) }
+    }
+}
+
+@Composable
+private fun FileRow(repo: String, file: HfFile, state: UiState, actions: AppActions) {
+    val local = ModelStore.localName(repo, file.path)
+    val installed = state.installed.any { it.fileName == local }
+    val download = state.models.downloads[local]
+    val projector = file.name.contains("mmproj", ignoreCase = true)
+    val fit = fitFor(file.sizeBytes, state.totalRamBytes)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(file.name, style = MaterialTheme.typography.titleSmall)
+        val note = listOfNotNull(
+            file.quant, humanSize(file.sizeBytes),
+            if (projector) "vision add-on, not usable alone" else when (fit) {
+                Fit.Good -> "fits this phone"
+                Fit.Tight -> "may be slow or run out of memory"
+                Fit.TooBig -> "too big for this phone"
+            },
+        ).joinToString(" · ")
+        Text(note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        when {
+            download != null -> DownloadRow(download, actions)
+            installed -> Text("Downloaded", style = MaterialTheme.typography.labelLarge)
+            !projector -> TextButton(onClick = { actions.download(repo, file) }) { Text("Download") }
+        }
+    }
+}
+
+@Composable
+private fun DownloadRow(d: DownloadState, actions: AppActions) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (d.error != null) {
+            Text("${d.label}: ${d.error}", style = MaterialTheme.typography.bodySmall)
+            Row {
+                TextButton(onClick = { actions.dismissDownloadError(d.fileName) }) { Text("Dismiss") }
+            }
+        } else {
+            Text("${d.label} · ${(d.progress * 100).toInt()}%", style = MaterialTheme.typography.labelLarge)
+            LinearProgressIndicator(progress = { d.progress }, modifier = Modifier.fillMaxWidth())
+            TextButton(onClick = { actions.cancelDownload(d.fileName) }) { Text("Cancel") }
+        }
+    }
+}
+
+@Composable
+private fun Muted(text: String) {
+    Text(text, Modifier.padding(horizontal = 24.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+private fun compact(n: Long): String = when {
+    n >= 1_000_000 -> "%.1fM".format(java.util.Locale.US, n / 1_000_000.0)
+    n >= 1_000 -> "%.1fk".format(java.util.Locale.US, n / 1_000.0)
+    else -> n.toString()
+}

@@ -1,8 +1,8 @@
 package com.barelyhuman.kamal.data
 
 import android.content.Context
-import com.barelyhuman.kamal.agent.AgentJson
-import com.barelyhuman.kamal.agent.AppSettings
+import com.barelyhuman.kamal.assistant.AgentJson
+import com.barelyhuman.kamal.assistant.AppSettings
 
 interface SettingsStore {
     fun load(): AppSettings

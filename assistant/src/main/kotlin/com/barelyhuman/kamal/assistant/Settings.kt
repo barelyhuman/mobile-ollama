@@ -10,6 +10,8 @@ data class AppSettings(
     /** Context window in tokens. Small on-device models are memory-bound, so the default is modest. */
     val numCtx: Int = 4_096,
     val temperature: Double = 0.7,
+    /** CPU threads used for generation. */
+    val threads: Int = 4,
     /** Replaces the built-in persona when not blank. */
     val systemPrompt: String = "",
 ) {
@@ -17,6 +19,7 @@ data class AppSettings(
         defaultModel = defaultModel.trim(),
         numCtx = numCtx.coerceIn(1_024, 32_768),
         temperature = temperature.coerceIn(0.0, 2.0),
+        threads = threads.coerceIn(1, 8),
     )
 
     fun validationError(): String? = null

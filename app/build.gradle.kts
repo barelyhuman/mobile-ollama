@@ -16,7 +16,7 @@ android {
         applicationId = "com.barelyhuman.kamal"
         minSdk = 26
         targetSdk = 35
-        // CI passes these when building a tagged release (see scripts/release.sh); local builds keep the defaults.
+        // CI passes these when building a tagged release (see .github/workflows/release.yml); local builds keep the defaults.
         versionCode = providers.gradleProperty("KAMAL_VERSION_CODE").orNull?.toInt() ?: 1
         versionName = providers.gradleProperty("KAMAL_VERSION_NAME").orNull ?: "0.1.0"
     }
@@ -79,21 +79,6 @@ android {
     }
 }
 
-evaluationDependsOn(":runner") // its distTar task must exist before this file looks it up
-
-// The runner program ships inside the app: setup uploads it over SSH, so the remote machine downloads nothing.
-val runnerTar = project(":runner").tasks.named<Tar>("distTar")
-val copyRunnerDist by tasks.registering(Copy::class) {
-    // Not "*.gz": Android's asset packaging strips that suffix and unpacks the file, so the app could not find it.
-    from(runnerTar.flatMap { it.archiveFile }) { rename { "runner-dist.bin" } }
-    into(layout.buildDirectory.dir("generated/runnerAssets"))
-}
-android.sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/runnerAssets"))
-// Release builds also run lint-vital, which reads the same asset folder.
-tasks.configureEach {
-    if ((name.startsWith("merge") && name.endsWith("Assets")) || name.contains("lintvital", ignoreCase = true)) dependsOn(copyRunnerDist)
-}
-
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
@@ -105,13 +90,13 @@ dependencies {
     implementation(libs.compose.material3)
     implementation(libs.compose.material.icons.core)
     implementation(libs.compose.material.icons.extended)
-    implementation(project(":agent"))
-    implementation(project(":bootstrap"))
+    implementation(project(":assistant"))
+    implementation(project(":models"))
+    implementation(project(":engine"))
     implementation(libs.kotlinx.coroutines.android)
     debugImplementation(libs.compose.ui.tooling)
 
     testImplementation(libs.junit)
-    testImplementation(project(":runner")) // a real runner for the remote-workspace tests
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.robolectric)
     testImplementation(platform(libs.compose.bom))

@@ -54,13 +54,12 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import com.barelyhuman.kamal.agent.ChatItem
-import com.barelyhuman.kamal.agent.ChatRow
-import com.barelyhuman.kamal.agent.groupItems
+import com.barelyhuman.kamal.assistant.ChatItem
+import com.barelyhuman.kamal.assistant.ChatRow
+import com.barelyhuman.kamal.assistant.groupItems
 
-private const val EMPTY_CHAT =
-    "Ask the agent to work on files in this thread's workspace: create, read, search or edit. It will ask before changing anything, and it can keep notes that stay with this thread."
-private const val EMPTY_NOTES = "Nothing saved yet. The agent saves short facts here when you ask it to remember something."
+private const val EMPTY_CHAT = "Ask anything. Everything runs on this phone, and it can keep notes about you that stay with this thread."
+private const val EMPTY_NOTES = "Nothing saved yet. Kamal saves short facts here when you ask it to remember something."
 
 @Composable
 fun ChatScreen(state: UiState, actions: AppActions) {
@@ -82,16 +81,15 @@ fun ChatScreen(state: UiState, actions: AppActions) {
     LaunchedEffect(chat.threadId) { if (chat.items.isEmpty()) runCatching { composerFocus.requestFocus() } }
 
     val lastLength = (chat.items.lastOrNull() as? ChatItem.Assistant)?.text?.length
-    LaunchedEffect(chat.items.size, lastLength, state.pendingApproval, state.error) {
+    LaunchedEffect(chat.items.size, lastLength, state.error) {
         // The last row: the error row if there is one, else the last message or tool group.
         val last = rows.size - 1 + (if (state.error != null) 1 else 0)
         if (rows.isNotEmpty() && last >= 0) listState.scrollToItem(last)
     }
 
     val subtitle = buildString {
-        append("${chat.model} · ${chat.workspaceLabel}")
-        if (state.running) append(" · running")
-        if (state.settings.alwaysAllow) append(" · always allow")
+        append(modelLabel(chat.model))
+        if (state.running) append(" · replying")
     }
 
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -127,26 +125,25 @@ fun ChatScreen(state: UiState, actions: AppActions) {
                 }
                 items(rows, key = { it.id }) { row ->
                     when (row) {
-                        is ChatRow.ToolGroup -> ToolGroup(row)
+                        is ChatRow.ToolGroup -> ToolLines(row)
                         is ChatRow.Message -> when (val item = row.item) {
                             is ChatItem.User -> Bubble(item.text, mine = true)
                             is ChatItem.Assistant -> Bubble(item.text, mine = false)
-                            is ChatItem.ToolCall -> ToolGroup(ChatRow.ToolGroup(listOf(item))) // groupItems never does this
+                            is ChatItem.ToolCall -> ToolLines(ChatRow.ToolGroup(listOf(item))) // groupItems never does this
                         }
                     }
                 }
                 state.error?.let { err -> item { ErrorRow(err) } }
             }
-            state.pendingApproval?.let { ApprovalCard(it, onAllow = { actions.respond(true) }, onDeny = { actions.respond(false) }) }
             Composer(
                 value = input,
                 onValueChange = { input = it },
                 onSend = { actions.send(input); input = "" },
                 onStop = actions::stop,
                 running = state.running,
-                locked = state.pendingApproval != null,
-                model = chat.model,
-                onModelClick = { pickingModel = true; actions.loadModels() },
+                locked = false,
+                model = modelLabel(chat.model),
+                onModelClick = { pickingModel = true },
                 modifier = Modifier.focusRequester(composerFocus),
             )
         }
@@ -163,11 +160,10 @@ fun ChatScreen(state: UiState, actions: AppActions) {
 
         ModelSheet(
             visible = pickingModel,
-            models = state.models,
-            loading = state.loadingModels,
+            models = state.installed,
             current = chat.model,
-            error = state.modelsError,
             onPick = { actions.chooseThreadModel(it); pickingModel = false },
+            onGetMore = { pickingModel = false; actions.openModels() },
             onDismiss = { pickingModel = false },
         )
     }
@@ -180,7 +176,7 @@ fun ChatScreen(state: UiState, actions: AppActions) {
             title = { Text("Delete thread?", style = MaterialTheme.typography.titleLarge) },
             text = {
                 Text(
-                    "\"${chat.title}\" will be removed with its messages, notes and files.",
+                    "\"${chat.title}\" will be removed with its messages and notes.",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             },
