@@ -3,12 +3,15 @@ package com.barelyhuman.kamal
 import android.app.Application
 import android.os.Build
 import com.barelyhuman.kamal.data.CrashReporter
+import com.barelyhuman.kamal.engine.JniApi
 import java.io.File
 
 class KamalApp : Application() {
     override fun onCreate() {
         super.onCreate()
         crashReporter(this).install()
+        // The model engine loads its per-CPU libraries from here.
+        JniApi.init(applicationInfo.nativeLibraryDir)
     }
 
     companion object {

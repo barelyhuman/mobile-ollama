@@ -22,7 +22,9 @@ import com.barelyhuman.kamal.assistant.ModelClient
 import com.barelyhuman.kamal.assistant.PermissionPolicy
 import com.barelyhuman.kamal.assistant.Tool
 import com.barelyhuman.kamal.assistant.ToolRegistry
+import com.barelyhuman.kamal.assistant.HttpWebClient
 import com.barelyhuman.kamal.assistant.ToolStatus
+import com.barelyhuman.kamal.assistant.webTools
 import com.barelyhuman.kamal.assistant.memoryTools
 import com.barelyhuman.kamal.assistant.rebuildItems
 import com.barelyhuman.kamal.assistant.summarizeArgs
@@ -96,6 +98,7 @@ class AppDeps(
                         override fun close() = engine.close()
                     }
                 },
+                tools = { memory -> memoryTools(memory) + webTools(HttpWebClient()) },
                 totalRamBytes = {
                     val info = ActivityManager.MemoryInfo()
                     (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(info)

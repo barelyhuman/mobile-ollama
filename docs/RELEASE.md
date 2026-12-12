@@ -15,4 +15,10 @@ Actions → Release → Run workflow, on the branch to release (normally `main`)
 or `0.2.0-beta.1` for a pre-release). The run checks the version and that the tag is free, builds the signed APK with
 that version name and a matching version code, then creates tag `v<version>` and a GitHub release with
 `kamal-v<version>.apk` attached (marked pre-release if the version has a `-` suffix). From a terminal:
-`gh workflow run release.yml -f version=0.2.0`. Version parts must stay under 1000 so version codes keep increasing.
+`gh workflow run release.yml -f version=0.2.0`. The version code is `(major*10000 + minor*100 + patch)*100 + pre`, where `pre` is the number at the end of a `-beta.N` or
+`-rc.N` suffix and 99 for a final release, so every release, pre-releases included, has a higher code than the last (this
+matters for updates through Obtainium). Minor, patch and `pre` must stay under 100. Builds before the rewrite shared one code
+per `0.1.0-beta.N`; the new scheme is higher than all of them.
+
+CI installs the NDK and CMake itself, builds llama.cpp from the `engine/third_party/llama.cpp` submodule (checked out by the
+workflow), builds only `arm64-v8a`, and uses no build caches.
