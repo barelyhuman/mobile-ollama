@@ -14,6 +14,11 @@ data class AppSettings(
     val threads: Int = 0,
     /** Run the model on the GPU when the phone has a supported one. Turns itself off if it ever stops the app. */
     val useGpu: Boolean = true,
+    /**
+     * Set when the app turned [useGpu] off after it was stopped while the GPU was in use, so Settings can say why the
+     * switch is off instead of leaving it looking like a choice. Cleared by the next save.
+     */
+    val gpuTurnedOff: Boolean = false,
     /** Replaces the built-in persona when not blank. */
     val systemPrompt: String = "",
     /** Whether new threads let a thinking model reason first. A thread can override it (see ThreadMeta.think). */

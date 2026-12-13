@@ -56,7 +56,7 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
             SectionLabel("Model")
             Field("Context size (tokens)", ctx, { ctx = it }, number = true, supporting = "Larger remembers more but needs more memory: each token of context takes memory for every reply, and 4096 suits most phones (8192 is the most).", error = ctxValue == null)
             Field("Temperature", temp, { temp = it }, number = true, supporting = "Lower is more focused, higher more varied.", error = tempValue == null)
-            Field("CPU threads", threads, { threads = it }, number = true, supporting = "0 = automatic: one fewer than the fast cores, so the screen stays responsive. More is not always faster.", error = threadsValue == null)
+            Field("CPU threads", threads, { threads = it }, number = true, supporting = threadsHint(state, threadsValue), error = threadsValue == null)
             Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(Modifier.weight(1f)) {
                     Text("Use the GPU", style = MaterialTheme.typography.titleSmall)
@@ -64,6 +64,12 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
                         "Much faster at reading long prompts on phones with a Snapdragon (Adreno) GPU. Turns itself off if it ever stops the app.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (!useGpu && s.gpuTurnedOff) {
+                        Text(
+                            "The app was stopped while using the GPU, so it turned this off. Turn it on to try again.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
                 Switch(checked = useGpu, onCheckedChange = { useGpu = it })
             }
@@ -112,6 +118,21 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
                 },
             ) { Text("Save") }
         }
+    }
+}
+
+/**
+ * What the threads number means on this phone: the resolved automatic count, and a word when every fast core is in
+ * use (generation then competes with the screen, which is what makes the app feel slow while it writes).
+ */
+private fun threadsHint(state: UiState, threads: Int?): String {
+    val cpu = state.cpu
+    return when {
+        threads == null -> ""
+        threads == 0 && cpu.autoThreads > 0 -> "Automatic (${cpu.autoThreads} on this phone): one fewer than the ${cpu.fastCores} fast cores, so the screen stays smooth."
+        threads == 0 -> "Automatic: one fewer than the fast cores, so the screen stays smooth."
+        cpu.usesEveryFastCore(threads) -> "That is every fast core, so scrolling can stutter while the model writes. 0 leaves one free."
+        else -> "More is not always faster."
     }
 }
 

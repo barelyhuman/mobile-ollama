@@ -135,7 +135,9 @@ class EngineHolder(
         onGpu = gpu
         val ms = (System.nanoTime() - started) / 1_000_000
         val where = when {
-            !gpu -> "CPU"
+            !gpu && settings.gpuTurnedOff -> "CPU, the GPU was turned off after a stop"
+            !gpu && !settings.useGpu -> "CPU, GPU off"
+            !gpu -> "CPU, the GPU took no layers"
             loaded.gpuLayers > 0 -> "GPU, ${loaded.gpuLayers} layers"
             else -> "GPU"
         }

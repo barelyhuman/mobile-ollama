@@ -38,6 +38,7 @@ import com.barelyhuman.kamal.assistant.thread.ThreadMeta
 import com.barelyhuman.kamal.assistant.titleFrom
 import com.barelyhuman.kamal.assistant.toolStatusFor
 import com.barelyhuman.kamal.data.AppLog
+import com.barelyhuman.kamal.data.CpuInfo
 import com.barelyhuman.kamal.data.KeystoreSecretStore
 import com.barelyhuman.kamal.data.GpuGuard
 import com.barelyhuman.kamal.data.KillSwitch
@@ -95,6 +96,8 @@ class AppDeps(
     /** The tools offered to the model for one thread. */
     val tools: (memory: Memory) -> List<Tool> = { memoryTools(it) },
     val totalRamBytes: () -> Long = { 0 },
+    /** The phone's fast cores, so Settings can say what automatic threads means here. */
+    val cpuInfo: () -> CpuInfo = { CpuInfo.read() },
     /** Why the app crashed last time, if it did. */
     val crashReport: () -> String? = { null },
     val clearCrashReport: () -> Unit = {},
@@ -248,15 +251,17 @@ class AppViewModel(
         var settings = deps.settings.load().coerced()
         var notice: String? = null
         if (deps.gpuGuard.wasInterrupted()) {
-            // The app died while the model was on the GPU (a crash or the system running out of memory): turn it off.
+            // The app died while the model was on the GPU (a crash or the system running out of memory): turn it off,
+            // and say why in Settings, so the switch being off is not mistaken for a choice.
             deps.gpuGuard.disarm()
-            settings = settings.copy(useGpu = false).also { deps.settings.save(it) }
+            settings = settings.copy(useGpu = false, gpuTurnedOff = true).also { deps.settings.save(it) }
             notice = "The GPU stopped the app last time, so it was turned off. You can try it again in Settings."
             log("gpu", "the previous run ended while the GPU was in use; GPU turned off")
         }
         return UiState(
             error = notice,
             settings = settings,
+            cpu = deps.cpuInfo(),
             hfToken = deps.secrets.get(HF_TOKEN_SECRET).orEmpty(),
             threads = threads,
             threadStatus = threads.mapNotNull { m -> statusOf(m, null)?.let { m.id to it } }.toMap(),
@@ -651,7 +656,8 @@ class AppViewModel(
     override fun closeSettings() = _state.update { it.copy(screen = Screen.Threads, settingsMessage = null) }
 
     override fun saveSettings(settings: AppSettings, hfToken: String) {
-        val clean = settings.coerced()
+        // Saving is the person saying what they want: the GPU switch is no longer "turned off by the app".
+        val clean = settings.coerced().copy(gpuTurnedOff = false)
         clean.validationError()?.let { msg -> _state.update { it.copy(settingsMessage = msg) }; return }
         deps.settings.save(clean)
         engine.unloadIfSettingsDiffer(clean)

@@ -391,7 +391,20 @@ class AppViewModelTest {
         assertFalse(v.state.value.settings.useGpu)
         assertFalse(d.settings.load().useGpu)
         assertTrue(v.state.value.error!!.contains("GPU stopped the app"))
+        // Settings must be able to say why the switch is off, so it does not look like a choice.
+        assertTrue(v.state.value.settings.gpuTurnedOff)
+        assertTrue(d.settings.load().gpuTurnedOff)
         assertFalse(guard.wasInterrupted())
+    }
+
+    @Test fun `turning the GPU back on and saving clears the note about it`() {
+        val d = deps(); install()
+        guard.arm()
+        val v = vm(d)
+        v.saveSettings(v.state.value.settings.copy(useGpu = true), "")
+        assertTrue(v.state.value.settings.useGpu)
+        assertFalse(v.state.value.settings.gpuTurnedOff)
+        assertFalse(d.settings.load().gpuTurnedOff)
     }
 
     @Test fun `closing the app on purpose is not blamed on the GPU`() = runTest {

@@ -3,6 +3,7 @@ package com.barelyhuman.kamal.ui
 import com.barelyhuman.kamal.assistant.AppSettings
 import com.barelyhuman.kamal.assistant.ChatItem
 import com.barelyhuman.kamal.assistant.thread.ThreadMeta
+import com.barelyhuman.kamal.data.CpuInfo
 import com.barelyhuman.kamal.models.HfFile
 import com.barelyhuman.kamal.models.HfModel
 import com.barelyhuman.kamal.models.LocalModel
@@ -99,6 +100,8 @@ data class UiState(
     val partials: List<LocalModel> = emptyList(),
     /** The phone's total RAM, used to say whether a model fits. 0 when unknown. */
     val totalRamBytes: Long = 0,
+    /** The phone's fast cores and what automatic threads means here, for the settings copy. */
+    val cpu: CpuInfo = CpuInfo(),
     val chat: ChatState? = null,
     /** Whether the open thread has a reply being written. */
     val running: Boolean = false,

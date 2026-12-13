@@ -65,3 +65,27 @@ generating with the GPU on (context 16384), which the GPU guard then reported as
   (`GPU, N layers`, tok/s). If OpenCL is slower than the CPU there, the setting must stay off for those models.
 - Hybrid models (Granite 4.0 H, LFM2, Qwen3.5) still re-read the prompt: no state checkpoints.
 - Unverified on a phone: thread pinning, per-load backend lines, engine log capture.
+
+## bot.7 (2026-12-13) — why the phone ran on the CPU
+Reading the bot.5 log again answered the GPU question: the Adreno was never the problem, the app had switched it off.
+- At 09:41 the model was loaded "on the GPU" (the setting was on) with context **16384**. At 09:42:20 a **new process**
+  started and logged `the previous run ended while the GPU was in use; GPU turned off`: Android had killed the app while it
+  was generating, the guard file was still there, and the app persisted `useGpu = false`. Every load since is CPU.
+- The `offloaded 0/41 layers to GPU` line under that load was the *first* load of that process (bot.5 kept one cumulative
+  backend log and showed its first 12 lines), i.e. a CPU load. bot.6's per-load log plus the layer read-back is what made
+  this readable; there is still no evidence that a real GPU load ever took 0 layers.
+- The stored thread count was **4**, the old default = every fast core on this phone, so bot.6's new automatic rule
+  (fast cores − 1) never applied.
+
+Changes:
+- Settings says what the threads number means here ("Automatic (3 on this phone): one fewer than the 4 fast cores…") and
+  warns when the number is every fast core ("scrolling can stutter while the model writes"). `CpuInfo` reads the same
+  cpufreq files as the native thread pool (80% of the top clock), never throws, and is unit tested.
+- The GPU switch explains itself when the app turned it off (`AppSettings.gpuTurnedOff`): "The app was stopped while using
+  the GPU, so it turned this off. Turn it on to try again." The flag is cleared by the next save.
+- The model line in the log now says *why* it is on the CPU: `CPU, GPU off`, `CPU, the GPU was turned off after a stop`, or
+  `CPU, the GPU took no layers`.
+- Tests: app 130 (2 new on the guard note, 5 on CpuInfo), engine 11, all green.
+
+Open: with the GPU switched back on, is `GPU, N layers` reported for a hybrid (Granite 4.0 H) and for a plain transformer
+(Qwen3-4B)? tok/s for both decides whether hybrid models should stay on the CPU.
