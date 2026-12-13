@@ -52,6 +52,10 @@ data class ChatState(
     val speed: String? = null,
     /** What the running reply is doing; null when nothing runs. */
     val phase: RunPhase? = null,
+    /** Whether the next reply lets a thinking model reason first (the thread's choice, else the app default). */
+    val think: Boolean = false,
+    /** The last reply was cut off at the reply limit, so Continue is offered under it. */
+    val truncated: Boolean = false,
 )
 
 /** A model download in progress, or one that failed (kept on screen with its [error] until retried or dismissed). */

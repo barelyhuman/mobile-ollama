@@ -23,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -38,6 +39,7 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
     var threads by rememberSaveable { mutableStateOf(s.threads.toString()) }
     var persona by rememberSaveable { mutableStateOf(s.systemPrompt) }
     var useGpu by rememberSaveable { mutableStateOf(s.useGpu) }
+    var think by rememberSaveable { mutableStateOf(s.thinkByDefault) }
     var token by rememberSaveable { mutableStateOf(state.hfToken) }
 
     val ctxValue = ctx.toIntOrNull()
@@ -64,6 +66,16 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
                     )
                 }
                 Switch(checked = useGpu, onCheckedChange = { useGpu = it })
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text("Think by default", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Lets models that can reason think before they answer. Slower, often better. Each thread can change it with the Think button.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = think, onCheckedChange = { think = it }, modifier = Modifier.testTag("think-default"))
             }
             SectionLabel("Personality")
             OutlinedTextField(
@@ -94,7 +106,7 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
                 enabled = valid,
                 onClick = {
                     actions.saveSettings(
-                        AppSettings(s.defaultModel, ctxValue!!, tempValue!!, threadsValue!!, useGpu, persona.trim()),
+                        s.copy(numCtx = ctxValue!!, temperature = tempValue!!, threads = threadsValue!!, useGpu = useGpu, systemPrompt = persona.trim(), thinkByDefault = think),
                         token,
                     )
                 },

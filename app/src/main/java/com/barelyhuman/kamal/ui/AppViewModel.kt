@@ -14,7 +14,10 @@ import com.barelyhuman.kamal.assistant.AgentEvent
 import com.barelyhuman.kamal.assistant.AgentLoop
 import com.barelyhuman.kamal.assistant.AppSettings
 import com.barelyhuman.kamal.assistant.Approver
+import com.barelyhuman.kamal.assistant.CONTINUE_PROMPT
 import com.barelyhuman.kamal.assistant.ChatItem
+import com.barelyhuman.kamal.assistant.THINKING_LIMIT_MESSAGE
+import com.barelyhuman.kamal.models.Recommended
 import com.barelyhuman.kamal.assistant.DefaultPrompt
 import com.barelyhuman.kamal.assistant.FinishReason
 import com.barelyhuman.kamal.assistant.Memory
@@ -152,6 +155,8 @@ const val HF_TOKEN_SECRET = "hf-token"
 const val MAX_TITLE = 80
 private const val PUBLISH_EVERY_MS = 50L
 private const val DEFAULT_TITLE = "New thread"
+/** Most tokens one model call may write; a longer reply is cut off and offers Continue. */
+private const val MAX_REPLY_TOKENS = 1024
 
 class AppViewModel(
     private val deps: AppDeps,
@@ -177,6 +182,10 @@ class AppViewModel(
         /** Text pieces of the current model call and when the first came, for the live speed. */
         var pieces = 0
         var firstPieceMs = 0L
+        /** When the first reasoning piece of the current model call came; null before it, and after the answer starts. */
+        var reasoningStartMs: Long? = null
+        /** The reply ended at the reply limit with text; the chat offers Continue. */
+        @Volatile var truncated = false
     }
     private val runs = ConcurrentHashMap<String, ThreadRun>()
     private val downloadJobs = ConcurrentHashMap<String, Job>()
@@ -299,10 +308,15 @@ class AppViewModel(
         history = saved
         val items = run?.items ?: rebuildItems(saved, unfinishedAreRunning = false) { ids.incrementAndGet() }
         deps.threads.markSeen(meta.id)
+        val last = saved.lastOrNull()
+        val cutOff = run == null && last?.role == "assistant" && last.truncated == true
         _state.update {
             it.copy(
                 screen = Screen.Chat,
-                chat = ChatState(meta.id, meta.title, meta.model, items, deps.threads.memory(meta.id).read(), phase = run?.phase),
+                chat = ChatState(
+                    meta.id, meta.title, meta.model, items, deps.threads.memory(meta.id).read(), phase = run?.phase,
+                    think = meta.think ?: it.settings.thinkByDefault, truncated = cutOff,
+                ),
                 error = run?.failure ?: meta.lastError?.takeIf { meta.runState == RunState.Failed },
                 installed = deps.store.list(),
             )
@@ -337,7 +351,18 @@ class AppViewModel(
 
     // --- chat ---
 
-    override fun send(text: String) {
+    override fun send(text: String) = sendMessage(text, visible = true)
+
+    override fun continueReply() = sendMessage(CONTINUE_PROMPT, visible = false)
+
+    override fun setThink(on: Boolean) {
+        val id = activeThread ?: return
+        deps.threads.setThink(id, on)
+        updateChat { if (it.threadId == id) it.copy(think = on) else it }
+    }
+
+    /** [visible] false is the harness's own prompt (Continue): it is saved and sent, but never shown as something the person said. */
+    private fun sendMessage(text: String, visible: Boolean) {
         val s = _state.value
         val chat = s.chat ?: return
         val id = chat.threadId
@@ -345,19 +370,25 @@ class AppViewModel(
         val firstMessage = history.none { it.role == "user" }
         persist(id, Message.user(text.trim()))
         // Only the first message names a thread, and only if it still has the placeholder name.
-        if (firstMessage && chat.title == DEFAULT_TITLE) {
+        if (visible && firstMessage && chat.title == DEFAULT_TITLE) {
             val title = titleFrom(text)
             deps.threads.setTitle(id, title)
             updateChat { it.copy(title = title) }
         }
         _state.update { it.copy(error = null) }
-        updateChat { it.copy(items = it.items + ChatItem.User(ids.incrementAndGet(), text.trim()), speed = null) }
+        updateChat {
+            it.copy(
+                items = if (visible) it.items + ChatItem.User(ids.incrementAndGet(), text.trim()) else it.items,
+                speed = null, truncated = false,
+            )
+        }
         val run = ThreadRun().also { it.items = _state.value.chat!!.items }
         runs[id] = run
         deps.threads.setRun(id, RunState.Running)
         publish()
 
         val settings = s.settings
+        val think = deps.threads.meta(id)?.think ?: settings.thinkByDefault
         val memory = deps.threads.memory(id)
         val transcript = history // this thread's; the open thread can change while the reply waits for the model
         launchRun(id, run) {
@@ -375,7 +406,10 @@ class AppViewModel(
                         model = model.client(settings.temperature.toFloat()),
                         tools = ToolRegistry(deps.tools(memory)),
                         permissions = PermissionPolicy(Approver.AllowAll),
-                        config = AgentConfig(systemPrompt = prompt(), systemPromptProvider = prompt, contextCharBudget = settings.contextCharBudget()),
+                        config = AgentConfig(
+                            systemPrompt = prompt(), systemPromptProvider = prompt, contextCharBudget = settings.contextCharBudget(),
+                            think = think, maxTokens = MAX_REPLY_TOKENS, contextTokens = settings.numCtx,
+                        ),
                     )
                     loop.run(transcript) { event -> onEvent(id, event) }
                 }
@@ -405,8 +439,10 @@ class AppViewModel(
                 if (activeThread == id) _state.update { it.copy(error = run.failure) }
             } finally {
                 run.phase = null
+                // A stopped reply must not keep showing "Thinking…".
+                run.items = run.items.map { if (it is ChatItem.Assistant && it.thinking) it.copy(thinking = false) else it }
                 runs.remove(id)
-                if (activeThread == id) updateChat { if (it.threadId == id) it.copy(items = run.items, phase = null) else it }
+                if (activeThread == id) updateChat { if (it.threadId == id) it.copy(items = run.items, phase = null, truncated = run.truncated && !cancelled) else it }
                 val seen = activeThread == id // looking at it now, so a finished reply is not "new"
                 val result = when {
                     cancelled -> RunState.Stopped
@@ -472,31 +508,42 @@ class AppViewModel(
         val run = runs[threadId] ?: ThreadRun() // already removed (deleted thread): events still must not touch another chat
         fun items(f: (List<ChatItem>) -> List<ChatItem>) { run.items = f(run.items) }
         when (e) {
-            is AgentEvent.TextDelta -> {
+            is AgentEvent.ReasoningDelta -> {
+                val now = clock()
+                if (run.reasoningStartMs == null) run.reasoningStartMs = now
                 items { list ->
                     val last = list.lastOrNull()
                     if (last is ChatItem.Assistant && run.streaming) {
-                        list.dropLast(1) + last.copy(text = last.text + e.text)
+                        list.dropLast(1) + last.copy(reasoning = last.reasoning + e.text, thinking = true)
+                    } else {
+                        run.streaming = true
+                        list + ChatItem.Assistant(ids.incrementAndGet(), "", e.text, thinking = true)
+                    }
+                }
+                pieceArrived(threadId, run, now, force = false)
+            }
+            is AgentEvent.TextDelta -> {
+                val now = clock()
+                var answerStarted = false
+                items { list ->
+                    val last = list.lastOrNull()
+                    if (last is ChatItem.Assistant && run.streaming) {
+                        answerStarted = last.thinking
+                        val thought = if (last.thinking) run.reasoningStartMs?.let { now - it } ?: last.thoughtMs else last.thoughtMs
+                        list.dropLast(1) + last.copy(text = last.text + e.text, thinking = false, thoughtMs = thought)
                     } else {
                         run.streaming = true
                         list + ChatItem.Assistant(ids.incrementAndGet(), e.text)
                     }
                 }
-                val now = clock()
-                if (run.pieces == 0) run.firstPieceMs = now
-                run.pieces++
-                val elapsed = now - run.firstPieceMs
-                // Pieces are roughly tokens. Say nothing until there is enough to measure.
-                val rate = if (run.pieces >= 4 && elapsed >= 300) (run.pieces - 1) * 1000.0 / elapsed else null
-                val phase = RunPhase.Writing(rate?.let { Math.round(it * 10) / 10.0 })
-                if (run.phase != phase) { run.phase = phase }
-                // The first piece of a call shows at once (the phase changes with it); the rest are throttled.
-                syncChat(threadId, run, force = run.pieces == 1)
+                if (answerStarted) run.reasoningStartMs = null
+                pieceArrived(threadId, run, now, force = answerStarted)
             }
             is AgentEvent.MessageAdded -> {
                 persist(threadId, e.message)
-                if (e.message.role == "assistant") finalizeAssistant(run, ::items, e.message.content)
+                if (e.message.role == "assistant") finalizeAssistant(run, ::items, e.message)
                 run.pieces = 0
+                run.reasoningStartMs = null
                 syncChat(threadId, run, force = true)
             }
             is AgentEvent.ToolStarted -> {
@@ -528,7 +575,8 @@ class AppViewModel(
                 val genMs = e.genMs
                 if (tokens != null && tokens > 0 && genMs != null && genMs > 0) {
                     val speed = "%.1f tok/s".format(java.util.Locale.US, tokens * 1000.0 / genMs)
-                    log("reply", "read ${e.promptTokens ?: "?"} tokens in ${secs(e.promptMs)}, wrote $tokens in ${secs(genMs)} ($speed)")
+                    val cached = e.cachedTokens?.let { ", $it cached" }.orEmpty()
+                    log("reply", "read ${e.promptTokens ?: "?"} tokens in ${secs(e.promptMs)}, wrote $tokens in ${secs(genMs)} ($speed)$cached")
                     if (threadId == activeThread) updateChat { it.copy(speed = speed) }
                 }
             }
@@ -537,23 +585,50 @@ class AppViewModel(
                     FinishReason.COMPLETED -> null
                     FinishReason.EMPTY_REPLY -> "The model returned an empty reply."
                     FinishReason.MODEL_ERROR -> e.error ?: "The model failed."
+                    // Said to the person, but the run itself went fine: the thread is not marked failed.
+                    FinishReason.THINKING_LIMIT -> e.error ?: THINKING_LIMIT_MESSAGE
+                    FinishReason.TRUNCATED -> null
                 }
-                run.failure = msg
+                val fails = e.reason == FinishReason.EMPTY_REPLY || e.reason == FinishReason.MODEL_ERROR
+                run.failure = if (fails) msg else null
+                run.truncated = e.reason == FinishReason.TRUNCATED
                 run.phase = null
                 if (msg != null && threadId == activeThread) _state.update { it.copy(error = msg) }
+                if (threadId == activeThread) updateChat { if (it.threadId == threadId) it.copy(truncated = run.truncated) else it }
                 syncChat(threadId, run, force = true)
             }
         }
     }
 
-    /** The streamed bubble becomes the final message; replies that arrived without deltas are added whole. */
-    private fun finalizeAssistant(run: ThreadRun, items: ((List<ChatItem>) -> List<ChatItem>) -> Unit, content: String) {
+    /** One more piece of streamed text or reasoning: counts it for the live speed and publishes (throttled). */
+    private fun pieceArrived(threadId: String, run: ThreadRun, now: Long, force: Boolean) {
+        if (run.pieces == 0) run.firstPieceMs = now
+        run.pieces++
+        val elapsed = now - run.firstPieceMs
+        // Pieces are roughly tokens. Say nothing until there is enough to measure.
+        val rate = if (run.pieces >= 4 && elapsed >= 300) (run.pieces - 1) * 1000.0 / elapsed else null
+        val phase = RunPhase.Writing(rate?.let { Math.round(it * 10) / 10.0 })
+        if (run.phase != phase) { run.phase = phase }
+        // The first piece of a call shows at once (the phase changes with it); the rest are throttled.
+        syncChat(threadId, run, force = force || run.pieces == 1)
+    }
+
+    /**
+     * The streamed bubble becomes the final message (its reasoning replaces what was streamed); replies that arrived
+     * without deltas are added whole. A reply that is only reasoning is kept so the thought can still be read.
+     */
+    private fun finalizeAssistant(run: ThreadRun, items: ((List<ChatItem>) -> List<ChatItem>) -> Unit, message: Message) {
+        val content = message.content
+        val reasoning = message.reasoning.orEmpty()
+        val keep = content.isNotBlank() || reasoning.isNotBlank()
         items { list ->
             val last = list.lastOrNull()
             when {
                 run.streaming && last is ChatItem.Assistant ->
-                    list.dropLast(1) + (if (content.isBlank()) emptyList() else listOf(last.copy(text = content)))
-                content.isNotBlank() -> list + ChatItem.Assistant(ids.incrementAndGet(), content)
+                    list.dropLast(1) + (if (!keep) emptyList() else listOf(
+                        last.copy(text = content, reasoning = reasoning, thinking = false, thoughtMs = message.thoughtMs ?: last.thoughtMs),
+                    ))
+                keep -> list + ChatItem.Assistant(ids.incrementAndGet(), content, reasoning, thinking = false, thoughtMs = message.thoughtMs)
                 else -> list
             }
         }
@@ -647,6 +722,26 @@ class AppViewModel(
                 setDownload(name, state(null, error = describe(e)))
                 refreshStore()
             }
+        }
+    }
+
+    override fun downloadRecommended(pick: Recommended) {
+        val name = ModelStore.localName(pick.repoId, pick.path)
+        if (downloadJobs[name]?.isActive == true || _state.value.models.downloads.containsKey(name)) return
+        // Shown at once; the hub lookup below can take a moment.
+        setDownload(name, DownloadState(name, modelLabel(name), 0f, null, 0, pick.sizeBytes, null, pick.repoId, null))
+        viewModelScope.launch(ioDispatcher) {
+            // A repository can be updated, so the current size and checksum are asked for; the built-in ones are the fallback.
+            val fresh = try {
+                deps.hub(_state.value.hfToken.ifBlank { null }).ggufFiles(pick.repoId).firstOrNull { it.path == pick.path }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                log("models", "could not refresh ${pick.repoId}: ${describe(e)}; using the built-in size and checksum")
+                null
+            }
+            removeDownload(name)
+            download(pick.repoId, fresh ?: HfFile(pick.path, pick.sizeBytes, pick.sha256))
         }
     }
 
