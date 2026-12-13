@@ -14,10 +14,14 @@ android {
         minSdk = 26
         // On-device models only run on 64-bit ARM; no other ABI is built.
         ndk { abiFilters += "arm64-v8a" }
+        // Keep rules for everything the native code looks up by name (see engine/consumer-rules.pro).
+        consumerProguardFiles("consumer-rules.pro")
         externalNativeBuild {
             cmake {
                 arguments += "-DCMAKE_BUILD_TYPE=Release"
                 arguments += "-DANDROID_STL=c++_shared"
+                // Android 15 devices may use 16 KB pages; libraries aligned to 4 KB fail to load there.
+                arguments += "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
             }
         }
     }
