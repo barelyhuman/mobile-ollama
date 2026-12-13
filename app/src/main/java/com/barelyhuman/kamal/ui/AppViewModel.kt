@@ -1,7 +1,7 @@
 package com.barelyhuman.kamal.ui
 
 import android.app.ActivityManager
-import android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+import android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -79,6 +79,9 @@ interface LoadedModel : ModelClient, AutoCloseable {
 
     /** How many layers the load put on the GPU; 0 when it runs on the CPU, -1 when it does not say. */
     val gpuLayers: Int get() = -1
+
+    /** True for hybrid models (Mamba/SSM layers), which the engine keeps on the CPU even when the GPU is on. */
+    val recurrent: Boolean get() = false
 }
 
 /** Everything the ViewModel needs from outside, so tests can run it on the JVM with a scripted model. */
@@ -104,6 +107,8 @@ class AppDeps(
     val log: AppLog? = null,
     /** The model engine's own warnings and errors (native code), for the shared log. */
     val engineLog: () -> String = { "" },
+    /** Empties the model engine's log file too, so old lines (and the loader's dots) do not come back in the next export. */
+    val clearEngineLog: () -> Unit = {},
     /** Lines about cloud machines the old version created (see LegacyMachines), empty once dismissed. */
     val legacyMachines: () -> List<String> = { emptyList() },
     val dismissLegacyMachines: () -> Unit = {},
@@ -133,6 +138,7 @@ class AppDeps(
                     object : LoadedModel, ModelClient by client {
                         override val backend: String get() = engine.backendLog
                         override val gpuLayers: Int get() = engine.gpuLayers
+                        override val recurrent: Boolean get() = engine.recurrent
                         override fun client(temperature: Float): ModelClient = LlamaModelClient(engine, temperature = temperature)
                         override fun close() = engine.close()
                     }
@@ -147,6 +153,7 @@ class AppDeps(
                 clearCrashReport = crashes::clear,
                 log = log,
                 engineLog = { engineLogFile(context).takeIf { it.isFile }?.readText()?.takeLast(20_000).orEmpty() },
+                clearEngineLog = { engineLogFile(context).takeIf { it.isFile }?.writeText("") },
                 legacyMachines = { LegacyMachines.read(context) },
                 dismissLegacyMachines = { LegacyMachines.dismiss(context) },
                 onTrimMemory = { listener ->
@@ -219,7 +226,10 @@ class AppViewModel(
         idleMs = idleUnloadMs,
     )
     private val stopTrimListener = deps.onTrimMemory { level ->
-        if (level >= TRIM_MEMORY_BACKGROUND) engine.trimMemory()
+        // TRIM_MEMORY_BACKGROUND (40) is what Android sends when the app is merely put in the background: keeping the
+        // model then means a quick return to the app costs nothing, instead of the seconds a reload takes. From
+        // TRIM_MEMORY_MODERATE (60) up the system is really short of memory and the model goes.
+        if (level >= TRIM_MEMORY_MODERATE) engine.trimMemory()
     }
     private var lastPublishMs = Long.MIN_VALUE / 2
     private var trailing: Job? = null
@@ -801,7 +811,7 @@ class AppViewModel(
         _state.update { it.copy(crash = null) }
     }
 
-    override fun clearLog() { deps.log?.clear() }
+    override fun clearLog() { deps.log?.clear(); deps.clearEngineLog() }
 
     fun exportLogFile(header: String): File? {
         val log = deps.log ?: return null

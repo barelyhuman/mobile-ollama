@@ -76,6 +76,11 @@ Java_com_barelyhuman_kamal_engine_JniApi_nativeSetLogFile(JNIEnv * env, jobject,
     kamal_set_log_file(to_string(env, path));
 }
 
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_barelyhuman_kamal_engine_JniApi_nativeRecurrent(JNIEnv *, jobject, jlong handle) {
+    return kamal_recurrent(reinterpret_cast<kamal_engine *>(handle)) ? JNI_TRUE : JNI_FALSE;
+}
+
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_barelyhuman_kamal_engine_JniApi_nativeRecentLog(JNIEnv * env, jobject) {
     return to_bytes(env, kamal_recent_log());

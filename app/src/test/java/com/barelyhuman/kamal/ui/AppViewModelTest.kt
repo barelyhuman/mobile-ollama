@@ -53,6 +53,7 @@ class AppViewModelTest {
     private class Loaded(private val model: ModelClient) : LoadedModel, ModelClient by model {
         var closed = false
         override var gpuLayers: Int = -1
+        override var recurrent: Boolean = false
         override fun close() { closed = true }
     }
 
@@ -63,6 +64,8 @@ class AppViewModelTest {
     private var gpuLoadFails = false
     /** What the fake engine says it put on the GPU; -1 keeps the common "it does not say" case. */
     private var gpuLayersTaken = -1
+    /** What the fake engine says about the architecture: a model with Mamba/SSM layers is kept on the CPU. */
+    private var recurrent = false
     private lateinit var guard: GpuGuard
 
     private fun deps(model: () -> ModelClient = { object : ModelClient { override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, options: GenOptions, onReasoning: (String) -> Unit, onText: (String) -> Unit) = ModelReply(Message.assistant("ok")) } }, hub: HuggingFaceClient? = null): AppDeps {
@@ -76,7 +79,7 @@ class AppViewModelTest {
             loadModel = { _, _, gpu ->
                 gpuRequests += gpu
                 if (gpu && gpuLoadFails) throw java.io.IOException("no usable GPU driver")
-                Loaded(model()).also { it.gpuLayers = if (gpu) gpuLayersTaken else 0; loaded += it }
+                Loaded(model()).also { it.gpuLayers = if (gpu) gpuLayersTaken else 0; it.recurrent = recurrent; loaded += it }
             },
             totalRamBytes = { 8_000_000_000 },
         )
@@ -448,6 +451,20 @@ class AppViewModelTest {
 
     // --- model kept loaded ---
 
+    @Test fun `a model with Mamba layers stays on the CPU even with the GPU on`() {
+        val d0 = deps(); install()
+        recurrent = true
+        val log = com.barelyhuman.kamal.data.AppLog(File(tmp.root, "app.log"))
+        val d = AppDeps(threads = d0.threads, settings = d0.settings, secrets = d0.secrets, store = d0.store, gpuGuard = d0.gpuGuard, loadModel = d0.loadModel, log = log)
+        val v = vm(d)
+        v.newThread()
+        v.send("one")
+        val text = v.logText("h")
+        assertTrue(text, text.contains("Mamba layers, which are slower on the GPU"))
+        assertTrue(text, text.contains("CPU, Mamba model (the GPU is slower for it)"))
+        assertFalse("nothing runs on the GPU, so a kill must not be blamed on it", guard.wasInterrupted())
+    }
+
     @Test fun `two replies load the model once`() {
         val d = deps(); install()
         val v = vm(d)
@@ -601,7 +618,7 @@ class AppViewModelTest {
         assertFalse(guard.wasInterrupted())
     }
 
-    @Test fun `memory pressure closes an idle model`() {
+    @Test fun `memory pressure closes an idle model, but being put in the background does not`() {
         val trim = mutableListOf<(Int) -> Unit>()
         val d0 = deps(); install()
         val d = AppDeps(
@@ -613,7 +630,9 @@ class AppViewModelTest {
         v.send("hi")
         trim.single()(20) // TRIM_MEMORY_UI_HIDDEN: not yet
         assertFalse(loaded.single().closed)
-        trim.single()(40)
+        trim.single()(40) // TRIM_MEMORY_BACKGROUND: still only backgrounded, the model is kept
+        assertFalse(loaded.single().closed)
+        trim.single()(60) // TRIM_MEMORY_MODERATE: the system is really short of memory
         assertTrue(loaded.single().closed)
     }
 

@@ -45,6 +45,9 @@ struct kamal_engine {
 
     /** How many layers this load actually put on the GPU (0 when it ran on the CPU, whatever was asked for). */
     int                       gpu_layers = 0;
+
+    /** True when the model has recurrent (Mamba/SSM) layers, which are kept on the CPU even with the GPU switched on. */
+    bool                      recurrent = false;
 };
 
 // --- native log: ring buffer, optional file, logcat ---
@@ -70,6 +73,105 @@ static int offloaded_layers(const std::string & log) {
     const size_t pos = log.rfind(key);
     if (pos == std::string::npos) return 0;
     return atoi(log.c_str() + pos + strlen(key));
+}
+
+// --- what kind of model is this: reading general.architecture from the GGUF header ---
+
+// GGUF value type ids (the ones a header can hold).
+static size_t gguf_fixed_size(uint32_t type) {
+    switch (type) {
+        case 0: case 1: case 7: return 1;  // uint8, int8, bool
+        case 2: case 3: return 2;          // uint16, int16
+        case 4: case 5: case 6: return 4;  // uint32, int32, float32
+        case 10: case 11: case 12: return 8; // uint64, int64, float64
+        default: return 0;                 // 8 = string, 9 = array: variable
+    }
+}
+
+static bool gguf_skip_value(FILE * f, uint32_t type, int depth);
+
+static bool gguf_skip(FILE * f, uint64_t n) {
+    return n == 0 || fseek(f, (long) n, SEEK_CUR) == 0;
+}
+
+static bool gguf_skip_value(FILE * f, uint32_t type, int depth) {
+    if (depth > 4) return false;
+    const size_t fixed = gguf_fixed_size(type);
+    if (fixed > 0) return gguf_skip(f, fixed);
+    if (type == 8) { // string: u64 length, then bytes
+        uint64_t len = 0;
+        if (fread(&len, sizeof(len), 1, f) != 1) return false;
+        return gguf_skip(f, len);
+    }
+    if (type == 9) { // array: u32 element type, u64 count, then values
+        uint32_t elem = 0;
+        uint64_t n = 0;
+        if (fread(&elem, sizeof(elem), 1, f) != 1) return false;
+        if (fread(&n, sizeof(n), 1, f) != 1) return false;
+        const size_t es = gguf_fixed_size(elem);
+        if (es > 0) return gguf_skip(f, n * es);
+        for (uint64_t i = 0; i < n; i++) if (!gguf_skip_value(f, elem, depth + 1)) return false;
+        return true;
+    }
+    return false;
+}
+
+// The model's architecture (e.g. "qwen3", "granitehybrid"), read from the GGUF header alone: no model load, no backend,
+// about a millisecond. Empty when the file cannot be read, which callers treat as "carry on as usual".
+static std::string gguf_arch(const std::string & path) {
+    FILE * f = fopen(path.c_str(), "rb");
+    if (!f) return "";
+    std::string arch;
+    char magic[4];
+    uint32_t version = 0;
+    uint64_t n_tensors = 0, n_kv = 0;
+    bool ok = fread(magic, 1, 4, f) == 4 && memcmp(magic, "GGUF", 4) == 0
+        && fread(&version, sizeof(version), 1, f) == 1 && (version == 2 || version == 3)
+        && fread(&n_tensors, sizeof(n_tensors), 1, f) == 1
+        && fread(&n_kv, sizeof(n_kv), 1, f) == 1;
+    // The architecture is normally the first key; the cap keeps a damaged file from costing more than a moment.
+    for (uint64_t i = 0; ok && i < n_kv && i < 4096 && arch.empty(); i++) {
+        uint64_t key_len = 0;
+        if (fread(&key_len, sizeof(key_len), 1, f) != 1 || key_len == 0 || key_len > 65536) { ok = false; break; }
+        std::string key(key_len, '\0');
+        if (fread(key.data(), 1, key_len, f) != key_len) { ok = false; break; }
+        uint32_t type = 0;
+        if (fread(&type, sizeof(type), 1, f) != 1) { ok = false; break; }
+        if (key == "general.architecture" && type == 8) {
+            uint64_t len = 0;
+            if (fread(&len, sizeof(len), 1, f) != 1 || len == 0 || len > 255) { ok = false; break; }
+            std::string value(len, '\0');
+            if (fread(value.data(), 1, len, f) == len) arch = value;
+            break;
+        }
+        if (!gguf_skip_value(f, type, 0)) { ok = false; break; }
+    }
+    fclose(f);
+    GGML_UNUSED(n_tensors);
+    return arch;
+}
+
+// Architectures with layers that run a sequential scan: Mamba/Mamba2, RWKV, and the linear-attention models (Qwen3-Next,
+// Kimi Linear, …), whether they are all-scan or mixed with attention layers.
+//
+// Offloading one of these to OpenCL costs more than it saves. A scan walks the tokens one at a time and carries a state
+// between steps, so the GPU gets a stream of tiny dispatches with a barrier after each, where a transformer gets one big
+// matrix multiply per layer. Granite 4.0 H (36 Mamba2 + 4 attention) measured 3.8 tok/s on an Adreno 810 against 5.7 on
+// the CPU, and its prompt reading 22 tok/s against 34.
+//
+// Not in this list: LFM2/LFM3. They are hybrids too, but their recurrent part is a 3-tap convolution, which runs in
+// parallel over the tokens, so those keep the GPU.
+static bool is_scan_arch(const std::string & arch) {
+    static const char * archs[] = {
+        // all-scan
+        "mamba", "mamba2", "rwkv6", "rwkv6qwen2", "rwkv7", "arwkv7",
+        // scan layers mixed with attention
+        "jamba", "falcon-h1", "plamo2", "granitehybrid", "nemotron_h", "nemotron_h_moe", "qwen3next", "qwen35",
+        "qwen35moe", "clover_moe", "zonos3", "kimi-linear", "glm5-next", "minimax-01", "bailingmoe3", "metis16",
+        "zaya1", "raon1", "inkling2", "inkling2_loop",
+    };
+    for (const char * a : archs) if (arch == a) return true;
+    return false;
 }
 
 // Appends to the log file with plain write(); when it grows past the limit the oldest half is dropped. Caller holds g_log_mutex.
@@ -221,7 +323,12 @@ kamal_engine * kamal_load(const std::string & path, int n_ctx, int n_threads, bo
 
     llama_model_params mp = llama_model_default_params();
     // The default is "all layers on any GPU there is"; say 0 explicitly when the GPU is switched off.
-    mp.n_gpu_layers = use_gpu ? -1 : 0;
+    //
+    // Hybrid models (Mamba/SSM layers next to attention) are kept on the CPU even when the GPU is on: llama.cpp's scan
+    // is sequential, so OpenCL ends up with many small dispatches and measures slower than the CPU (Granite 4.0 H on an
+    // Adreno 810: 3.8 tok/s on the GPU against 5.7 on the CPU). Read from the GGUF header, before anything is loaded.
+    e->recurrent = kamal_model_is_recurrent(path);
+    mp.n_gpu_layers = use_gpu && !e->recurrent ? -1 : 0;
     // What the backends say is kept for the app to show, and it is read back from here: start it empty so it describes
     // this load and not the one before it.
     {
@@ -293,6 +400,14 @@ void kamal_clear_interrupt(kamal_engine * e) {
 
 int kamal_gpu_layers(kamal_engine * e) {
     return e ? e->gpu_layers : 0;
+}
+
+int kamal_recurrent(kamal_engine * e) {
+    return e && e->recurrent ? 1 : 0;
+}
+
+bool kamal_model_is_recurrent(const std::string & path) {
+    return is_scan_arch(gguf_arch(path));
 }
 
 void kamal_free(kamal_engine * e) {

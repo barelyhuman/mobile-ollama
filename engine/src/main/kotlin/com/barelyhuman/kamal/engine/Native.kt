@@ -15,6 +15,9 @@ interface NativeApi {
     /** How many of the model's layers the load actually put on the GPU; 0 when it ran on the CPU. */
     fun gpuLayers(handle: Long): Int = 0
 
+    /** True when the model has recurrent (Mamba/SSM) layers, which are kept on the CPU even when [load] is asked for the GPU. */
+    fun recurrent(handle: Long): Boolean = false
+
     /**
      * Applies the model's chat template to [messagesJson] (and [toolsJson], `[]` for none), generates, and calls
      * [onPiece] with each piece of text as it is produced (on [CHANNEL_CONTENT] or [CHANNEL_REASONING]); returning
@@ -67,6 +70,7 @@ object JniApi : NativeApi {
     private external fun nativeBackendLog(): ByteArray
     private external fun nativeLoad(path: ByteArray, contextTokens: Int, threads: Int, gpu: Boolean): Long
     private external fun nativeGpuLayers(handle: Long): Int
+    private external fun nativeRecurrent(handle: Long): Boolean
     private external fun nativeChat(handle: Long, messages: ByteArray, tools: ByteArray, temperature: Float, maxTokens: Int, think: Boolean, callback: BytesCallback): ByteArray
     private external fun nativeCountTokens(handle: Long, messages: ByteArray, tools: ByteArray, think: Boolean): Int
     private external fun nativeInterrupt(handle: Long)
@@ -83,6 +87,7 @@ object JniApi : NativeApi {
     override fun backendLog(): String = String(nativeBackendLog(), Charsets.UTF_8)
 
     override fun gpuLayers(handle: Long): Int = nativeGpuLayers(handle)
+    override fun recurrent(handle: Long): Boolean = nativeRecurrent(handle)
 
     override fun chat(handle: Long, messagesJson: String, toolsJson: String, temperature: Float, maxTokens: Int, think: Boolean, onPiece: PieceCallback): String =
         String(

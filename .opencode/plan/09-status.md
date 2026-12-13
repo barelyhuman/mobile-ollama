@@ -89,3 +89,12 @@ Changes:
 
 Open: with the GPU switched back on, is `GPU, N layers` reported for a hybrid (Granite 4.0 H) and for a plain transformer
 (Qwen3-4B)? tok/s for both decides whether hybrid models should stay on the CPU.
+
+## bot.8: Mamba models stay on the CPU, the model survives backgrounding
+
+- The bot.7 log showed the first real GPU load (41/41 layers, OpenCL) was *slower* on Granite 4.0 H: 3.8 tok/s vs 5.7 on the CPU, prefill 22 vs 34 tok/s, 40 s load.
+- Engine reads `general.architecture` from the GGUF header (no load) and keeps scan architectures (Mamba/Mamba2, RWKV, Granite H, Nemotron H, Jamba, Falcon-H1, Qwen3-Next/3.5, Kimi Linear, …) at `n_gpu_layers = 0`. LFM2/LFM3 (3-tap conv, parallel) keep the GPU. `kamal_recurrent` / `NativeApi.recurrent`.
+- Load line: `CPU, Mamba model (the GPU is slower for it)`; guard not armed for those.
+- The model is no longer dropped at TRIM_MEMORY_BACKGROUND (40), only from TRIM_MEMORY_MODERATE (60): switching apps no longer costs a reload.
+- Clear log also empties `logs/engine.log` (old load dots gone).
+- Tests: app 134, engine 11, green.

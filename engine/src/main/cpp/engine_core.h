@@ -28,6 +28,14 @@ kamal_engine * kamal_load(const std::string & path, int n_ctx, int n_threads, bo
 // log rather than assumed, so "the GPU is on" and "the GPU is doing the work" are not confused.
 int kamal_gpu_layers(kamal_engine * e);
 
+// 1 when the model has recurrent (Mamba/SSM) layers. Those are kept on the CPU even with use_gpu set: the scan is
+// sequential, so the GPU is slower for them.
+int kamal_recurrent(kamal_engine * e);
+
+// True when the model file's architecture is one with Mamba/SSM layers, read from the GGUF header alone (no load).
+// The engine keeps such models on the CPU even when the GPU is asked for; this is exposed for diagnostics.
+bool kamal_model_is_recurrent(const std::string & path);
+
 // Text channels of the stream callback.
 enum { KAMAL_CHANNEL_CONTENT = 0, KAMAL_CHANNEL_REASONING = 1 };
 

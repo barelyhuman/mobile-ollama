@@ -58,6 +58,8 @@ int main(int argc, char ** argv) {
         else user = argv[i];
     }
     kamal_backend_init("");
+    // Which loader path this model needs, from its header alone: useful when a model behaves unlike its name suggests.
+    fprintf(stderr, "model: recurrent (Mamba/SSM) layers: %s\n", kamal_model_is_recurrent(model) ? "yes" : "no");
     std::string err;
     kamal_engine * e = kamal_load(model, ctx, threads, false, err);
     if (!e) { fprintf(stderr, "load failed: %s\n", err.c_str()); return 1; }

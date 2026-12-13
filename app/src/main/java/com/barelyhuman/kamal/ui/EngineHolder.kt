@@ -124,6 +124,12 @@ class EngineHolder(
         }
         // Loaded: an idle model on the GPU must not look like "the GPU is in use".
         guard.disarm()
+        // Hybrid models stay on the CPU even with the GPU on (the engine decides, from the model's architecture):
+        // their scan is sequential and OpenCL was measured slower than the CPU for them.
+        if (gpu && loaded.recurrent) {
+            log("model", "${file.name} has Mamba layers, which are slower on the GPU; running it on the CPU")
+            gpu = false
+        }
         // "On the GPU" has to mean the weights are on it: llama.cpp can take no layers at all (an unsupported model,
         // a driver without the memory) and then the model runs on the CPU while the setting says GPU. Ask it.
         if (gpu && loaded.gpuLayers == 0) {
@@ -135,6 +141,7 @@ class EngineHolder(
         onGpu = gpu
         val ms = (System.nanoTime() - started) / 1_000_000
         val where = when {
+            loaded.recurrent && settings.useGpu -> "CPU, Mamba model (the GPU is slower for it)"
             !gpu && settings.gpuTurnedOff -> "CPU, the GPU was turned off after a stop"
             !gpu && !settings.useGpu -> "CPU, GPU off"
             !gpu -> "CPU, the GPU took no layers"

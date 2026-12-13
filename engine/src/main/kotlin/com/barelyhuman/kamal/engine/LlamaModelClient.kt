@@ -52,15 +52,18 @@ class LlamaEngine(private val api: NativeApi, val modelPath: String, contextToke
     private val handle: Long
     /** How many of the model's layers the load actually put on the GPU; 0 when it runs on the CPU. */
     val gpuLayers: Int
+    /** True for hybrid models (Mamba/SSM layers): those stay on the CPU even when the GPU is on, because it is slower for them. */
+    val recurrent: Boolean
 
     init {
         try {
-            val (h, layers) = executor.submit<Pair<Long, Int>> {
+            val (h, layers, rec) = executor.submit<Triple<Long, Int, Boolean>> {
                 val loaded = api.load(modelPath, contextTokens, threads, gpu)
-                loaded to api.gpuLayers(loaded)
+                Triple(loaded, api.gpuLayers(loaded), api.recurrent(loaded))
             }.get()
             handle = h
             gpuLayers = if (gpu) layers else 0
+            recurrent = rec
         } catch (e: ExecutionException) {
             executor.shutdown()
             throw (e.cause ?: e)

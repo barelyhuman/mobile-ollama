@@ -61,7 +61,7 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
                 Column(Modifier.weight(1f)) {
                     Text("Use the GPU", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "Much faster at reading long prompts on phones with a Snapdragon (Adreno) GPU. Turns itself off if it ever stops the app.",
+                        "Much faster at reading long prompts on phones with a Snapdragon (Adreno) GPU. Models with Mamba layers (such as Granite 4.0 H) stay on the CPU, where they are faster. Turns itself off if it ever stops the app.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (!useGpu && s.gpuTurnedOff) {
