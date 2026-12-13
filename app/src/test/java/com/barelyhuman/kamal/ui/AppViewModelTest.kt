@@ -1,6 +1,7 @@
 package com.barelyhuman.kamal.ui
 
 import com.barelyhuman.kamal.assistant.ChatItem
+import com.barelyhuman.kamal.assistant.GenOptions
 import com.barelyhuman.kamal.assistant.Message
 import com.barelyhuman.kamal.assistant.ModelClient
 import com.barelyhuman.kamal.assistant.ModelReply
@@ -123,7 +124,7 @@ class AppViewModelTest {
 
     @Test fun `the speed of a reply is shown and cleared by the next message`() {
         val timed = object : ModelClient {
-            override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, onText: (String) -> Unit) =
+            override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, options: GenOptions, onReasoning: (String) -> Unit, onText: (String) -> Unit) =
                 ModelReply(Message.assistant("hi"), promptTokens = 100, completionTokens = 50, promptMs = 2_000, genMs = 5_000)
         }
         val d = deps(model = { timed }); install()
@@ -190,7 +191,7 @@ class AppViewModelTest {
     @Test fun `stop ends a reply that is still being written and frees the model`() = runTest {
         val gate = CompletableDeferred<Unit>()
         val blocking = object : ModelClient {
-            override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, onText: (String) -> Unit): ModelReply {
+            override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, options: GenOptions, onReasoning: (String) -> Unit, onText: (String) -> Unit): ModelReply {
                 onText("partial")
                 gate.await()
                 return ModelReply(Message.assistant("never"))
@@ -215,7 +216,7 @@ class AppViewModelTest {
         try {
             val gate = CompletableDeferred<Unit>()
             val blocking = object : ModelClient {
-                override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, onText: (String) -> Unit): ModelReply {
+                override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, options: GenOptions, onReasoning: (String) -> Unit, onText: (String) -> Unit): ModelReply {
                     onText("working")
                     gate.await()
                     return ModelReply(Message.assistant("never"))
@@ -393,7 +394,7 @@ class AppViewModelTest {
         try {
             val gate = CompletableDeferred<Unit>()
             val blocking = object : ModelClient {
-                override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, onText: (String) -> Unit): ModelReply {
+                override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, options: GenOptions, onReasoning: (String) -> Unit, onText: (String) -> Unit): ModelReply {
                     gate.await(); return ModelReply(Message.assistant("never"))
                 }
             }

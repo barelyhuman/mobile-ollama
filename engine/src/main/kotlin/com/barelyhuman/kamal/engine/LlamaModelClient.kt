@@ -2,6 +2,7 @@ package com.barelyhuman.kamal.engine
 
 import com.barelyhuman.kamal.assistant.AgentJson
 import com.barelyhuman.kamal.assistant.FunctionCall
+import com.barelyhuman.kamal.assistant.GenOptions
 import com.barelyhuman.kamal.assistant.Message
 import com.barelyhuman.kamal.assistant.ModelClient
 import com.barelyhuman.kamal.assistant.ModelReply
@@ -61,7 +62,7 @@ class LlamaModelClient(
     private val maxTokens: Int = 1024,
     private val think: Boolean = false,
 ) : ModelClient {
-    override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, onText: (String) -> Unit): ModelReply {
+    override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, options: GenOptions, onReasoning: (String) -> Unit, onText: (String) -> Unit): ModelReply {
         val raw = coroutineScope {
             val finished = AtomicBoolean(false)
             // Generation blocks a thread and cannot see coroutine cancellation, so a watcher turns "cancelled" into an

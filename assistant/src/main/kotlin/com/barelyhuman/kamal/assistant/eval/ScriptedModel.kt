@@ -1,6 +1,7 @@
 package com.barelyhuman.kamal.assistant.eval
 
 import com.barelyhuman.kamal.assistant.FunctionCall
+import com.barelyhuman.kamal.assistant.GenOptions
 import com.barelyhuman.kamal.assistant.Message
 import com.barelyhuman.kamal.assistant.ModelClient
 import com.barelyhuman.kamal.assistant.ModelReply
@@ -15,7 +16,7 @@ class ScriptedModel(replies: List<Message>) : ModelClient {
     private val queue = ArrayDeque(replies)
     val received = mutableListOf<List<Message>>()
 
-    override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, onText: (String) -> Unit): ModelReply {
+    override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, options: GenOptions, onReasoning: (String) -> Unit, onText: (String) -> Unit): ModelReply {
         received += messages.toList()
         val reply = queue.removeFirstOrNull() ?: throw IOException("scripted model has no more replies")
         if (reply.content.isNotEmpty()) onText(reply.content)
