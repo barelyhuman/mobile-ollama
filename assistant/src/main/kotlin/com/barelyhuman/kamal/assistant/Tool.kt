@@ -17,7 +17,7 @@ enum class ParamType(val json: String) { STRING("string"), INTEGER("integer"), B
 data class Param(
     val name: String,
     val type: ParamType,
-    val description: String,
+    val description: String = "",
     val required: Boolean = true,
 )
 
@@ -49,7 +49,7 @@ interface Tool {
                 putJsonObject("properties") {
                     for (p in params) putJsonObject(p.name) {
                         put("type", p.type.json)
-                        put("description", p.description)
+                        if (p.description.isNotBlank()) put("description", p.description)
                     }
                 }
                 putJsonArray("required") { params.filter { it.required }.forEach { add(JsonPrimitive(it.name)) } }

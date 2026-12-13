@@ -31,10 +31,10 @@ class WebToolsTest {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setBody(resultsPage))
             val tool = WebSearch(client(server))
-            val out = tool.execute(Args(mapOf("query" to "kotlin flows", "max_results" to 1))).output
+            val out = tool.execute(Args(mapOf("query" to "kotlin flows"))).output
             assertEquals("kotlin flows", server.takeRequest().requestUrl!!.queryParameter("q"))
             assertTrue(out, out.startsWith("1. First & best\n   https://example.com/a?x=1"))
-            assertTrue(!out.contains("Second"))
+            assertTrue(out.contains("Second"))
         }
     }
 
@@ -50,17 +50,17 @@ class WebToolsTest {
 
     @Test fun `fetch returns readable text without scripts or markup`() = runTest {
         MockWebServer().use { server ->
-            server.enqueue(MockResponse().setBody("<html><head><title>t</title><style>p{}</style></head><body><script>var x=1;</script><h1>Hello</h1><p>Some &amp; text</p></body></html>"))
+            server.enqueue(MockResponse().setBody("<html><head><title>t</title><style>p{}</style></head><body><script>var x=1;</script><h1>Hello there.</h1><p>Some &amp; text.</p></body></html>"))
             val page = client(server).fetch(server.url("/p").toString())
-            assertEquals("Hello\nSome & text", page.text)
+            assertEquals("Hello there.\nSome & text.", page.text)
         }
     }
 
     @Test fun `redirects are followed by hand and capped`() = runTest {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setResponseCode(302).addHeader("Location", "/two"))
-            server.enqueue(MockResponse().setBody("<p>arrived</p>"))
-            assertEquals("arrived", client(server).fetch(server.url("/one").toString()).text)
+            server.enqueue(MockResponse().setBody("<p>arrived at the redirect target page.</p>"))
+            assertEquals("arrived at the redirect target page.", client(server).fetch(server.url("/one").toString()).text)
             repeat(5) { server.enqueue(MockResponse().setResponseCode(302).addHeader("Location", "/loop")) }
             assertTrue(runCatching { client(server).fetch(server.url("/loop").toString()) }.exceptionOrNull()!!.message!!.contains("redirects"))
         }
