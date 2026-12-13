@@ -11,6 +11,9 @@ fun signingSecret(name: String): String? =
 android {
     namespace = "com.barelyhuman.kamal"
     compileSdk = 35
+    // Same NDK as the engine. Without it AGP looks for its own default NDK to strip the native libraries, does not find it,
+    // and ships them unstripped ("Unable to strip the following libraries").
+    ndkVersion = "27.2.12479018"
 
     defaultConfig {
         applicationId = "com.barelyhuman.kamal"
