@@ -10,7 +10,7 @@ data class AppSettings(
     /** Context window in tokens. Small on-device models are memory-bound, so the default is modest. */
     val numCtx: Int = 4_096,
     val temperature: Double = 0.7,
-    /** CPU threads used for generation. 0 = automatic: one per fast core (2-4), pinned to those cores. */
+    /** CPU threads used for generation. 0 = automatic: one fewer than the fast cores (2-3), pinned to those cores. */
     val threads: Int = 0,
     /** Run the model on the GPU when the phone has a supported one. Turns itself off if it ever stops the app. */
     val useGpu: Boolean = true,
@@ -21,7 +21,7 @@ data class AppSettings(
 ) {
     fun coerced() = copy(
         defaultModel = defaultModel.trim(),
-        numCtx = numCtx.coerceIn(1_024, 32_768),
+        numCtx = numCtx.coerceIn(1_024, 8_192),
         temperature = temperature.coerceIn(0.0, 2.0),
         threads = threads.coerceIn(0, 8),
     )

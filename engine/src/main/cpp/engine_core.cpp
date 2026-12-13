@@ -42,6 +42,9 @@ struct kamal_engine {
 
     ggml_threadpool_t         threadpool = nullptr;
     decltype(ggml_threadpool_free) * threadpool_free = nullptr;
+
+    /** How many layers this load actually put on the GPU (0 when it ran on the CPU, whatever was asked for). */
+    int                       gpu_layers = 0;
 };
 
 // --- native log: ring buffer, optional file, logcat ---
@@ -58,6 +61,15 @@ static bool is_backend_line(const char * text) {
     static const char * keywords[] = {"offload", "OpenCL", "Adreno", "ggml_opencl", "device", "backend", "GPU", "Vulkan", "CPU buffer", "model buffer"};
     for (const char * k : keywords) if (strstr(text, k)) return true;
     return false;
+}
+
+// The number in llama.cpp's "load_tensors: offloaded 41/41 layers to GPU" line, or 0 when there is no such line (the
+// model stayed on the CPU). Read back from the backend log, so it says what happened, not what was asked for.
+static int offloaded_layers(const std::string & log) {
+    static const char * key = "offloaded ";
+    const size_t pos = log.rfind(key);
+    if (pos == std::string::npos) return 0;
+    return atoi(log.c_str() + pos + strlen(key));
 }
 
 // Appends to the log file with plain write(); when it grows past the limit the oldest half is dropped. Caller holds g_log_mutex.
@@ -87,6 +99,10 @@ static void log_callback(enum ggml_log_level level, const char * text, void *) {
     // Warnings and errors to stderr, logcat, the ring buffer and the log file: the default info output is very
     // chatty. The few info lines about which device the model went to are kept so the app can show them (bounded,
     // so a long session cannot grow it).
+    //
+    // GGML_LOG_LEVEL_CONT is the continuation level (5, above warnings): llama.cpp prints the model loading progress
+    // one "." at a time through it. Dropped here, because a log filled with dots hides the lines that matter.
+    if (level == GGML_LOG_LEVEL_CONT) return;
     std::lock_guard<std::mutex> lock(g_log_mutex);
     if (level >= GGML_LOG_LEVEL_WARN) {
         fputs(text, stderr);
@@ -110,9 +126,7 @@ static void log_callback(enum ggml_log_level level, const char * text, void *) {
 std::string kamal_backend_log() {
     std::lock_guard<std::mutex> lock(g_log_mutex);
     return g_backend_log;
-}
-
-std::string kamal_recent_log() {
+}std::string kamal_recent_log() {
     std::lock_guard<std::mutex> lock(g_log_mutex);
     std::string out;
     for (const auto & l : g_recent) { out += l; out += '\n'; }
@@ -198,13 +212,22 @@ kamal_engine * kamal_load(const std::string & path, int n_ctx, int n_threads, bo
     const std::vector<int> big = big_cores();
     bool pin = false;
     if (n_threads <= 0) {
-        n_threads = big.empty() ? std::max(2, std::min(4, (int) std::thread::hardware_concurrency())) : std::max(2, std::min(4, (int) big.size()));
+        // One core fewer than the fast cores: generation keeps every thread it is given busy, and leaving one free
+        // keeps the screen scrolling and typing responsive while the model writes.
+        n_threads = big.empty() ? std::max(2, std::min(3, (int) std::thread::hardware_concurrency() - 1))
+                                : std::max(2, std::min(3, (int) big.size() - 1));
     }
     pin = (int) big.size() >= n_threads;
 
     llama_model_params mp = llama_model_default_params();
     // The default is "all layers on any GPU there is"; say 0 explicitly when the GPU is switched off.
     mp.n_gpu_layers = use_gpu ? -1 : 0;
+    // What the backends say is kept for the app to show, and it is read back from here: start it empty so it describes
+    // this load and not the one before it.
+    {
+        std::lock_guard<std::mutex> lock(g_log_mutex);
+        g_backend_log.clear();
+    }
     e->model = llama_model_load_from_file(path.c_str(), mp);
     if (!e->model) {
         error = "Could not read the model file (is it a valid GGUF?)";
@@ -227,6 +250,7 @@ kamal_engine * kamal_load(const std::string & path, int n_ctx, int n_threads, bo
         return nullptr;
     }
     e->n_ctx = (int) llama_n_ctx(e->ctx);
+    e->gpu_layers = use_gpu ? offloaded_layers(kamal_backend_log()) : 0;
 
     // Our own thread pool, so the threads are created once and (on phones with mixed cores) stay on the big cores.
     // With dynamically loaded backends the functions come from the CPU backend's registry.
@@ -265,6 +289,10 @@ void kamal_interrupt(kamal_engine * e) {
 
 void kamal_clear_interrupt(kamal_engine * e) {
     if (e) e->abort = false;
+}
+
+int kamal_gpu_layers(kamal_engine * e) {
+    return e ? e->gpu_layers : 0;
 }
 
 void kamal_free(kamal_engine * e) {

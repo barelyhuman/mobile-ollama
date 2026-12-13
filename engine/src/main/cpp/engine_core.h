@@ -24,6 +24,10 @@ std::string kamal_backend_log();
 // pinned to the big cores whenever that many exist; elsewhere (x86, uniform CPUs) nothing is pinned.
 kamal_engine * kamal_load(const std::string & path, int n_ctx, int n_threads, bool use_gpu, std::string & error);
 
+// How many of the model's layers the load actually put on the GPU (0 when it ran on the CPU). Read from the backend
+// log rather than assumed, so "the GPU is on" and "the GPU is doing the work" are not confused.
+int kamal_gpu_layers(kamal_engine * e);
+
 // Text channels of the stream callback.
 enum { KAMAL_CHANNEL_CONTENT = 0, KAMAL_CHANNEL_REASONING = 1 };
 

@@ -54,9 +54,9 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             SectionLabel("Model")
-            Field("Context size (tokens)", ctx, { ctx = it }, number = true, supporting = "Larger remembers more but needs more memory. 4096 suits most phones.", error = ctxValue == null)
+            Field("Context size (tokens)", ctx, { ctx = it }, number = true, supporting = "Larger remembers more but needs more memory: each token of context takes memory for every reply, and 4096 suits most phones (8192 is the most).", error = ctxValue == null)
             Field("Temperature", temp, { temp = it }, number = true, supporting = "Lower is more focused, higher more varied.", error = tempValue == null)
-            Field("CPU threads", threads, { threads = it }, number = true, supporting = "0 = automatic (the fast cores). More is not always faster.", error = threadsValue == null)
+            Field("CPU threads", threads, { threads = it }, number = true, supporting = "0 = automatic: one fewer than the fast cores, so the screen stays responsive. More is not always faster.", error = threadsValue == null)
             Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(Modifier.weight(1f)) {
                     Text("Use the GPU", style = MaterialTheme.typography.titleSmall)

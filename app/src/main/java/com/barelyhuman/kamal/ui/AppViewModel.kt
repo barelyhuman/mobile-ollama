@@ -75,6 +75,9 @@ interface LoadedModel : ModelClient, AutoCloseable {
 
     /** What the engine said about where the model went (devices found, layers on the GPU). For the log. */
     val backend: String get() = ""
+
+    /** How many layers the load put on the GPU; 0 when it runs on the CPU, -1 when it does not say. */
+    val gpuLayers: Int get() = -1
 }
 
 /** Everything the ViewModel needs from outside, so tests can run it on the JVM with a scripted model. */
@@ -126,6 +129,7 @@ class AppDeps(
                     val client = LlamaModelClient(engine, temperature = s.temperature.toFloat())
                     object : LoadedModel, ModelClient by client {
                         override val backend: String get() = engine.backendLog
+                        override val gpuLayers: Int get() = engine.gpuLayers
                         override fun client(temperature: Float): ModelClient = LlamaModelClient(engine, temperature = temperature)
                         override fun close() = engine.close()
                     }

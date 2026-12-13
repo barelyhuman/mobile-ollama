@@ -124,11 +124,22 @@ class EngineHolder(
         }
         // Loaded: an idle model on the GPU must not look like "the GPU is in use".
         guard.disarm()
+        // "On the GPU" has to mean the weights are on it: llama.cpp can take no layers at all (an unsupported model,
+        // a driver without the memory) and then the model runs on the CPU while the setting says GPU. Ask it.
+        if (gpu && loaded.gpuLayers == 0) {
+            log("model", "loaded ${file.name} with the GPU on, but it took no layers; running on the CPU instead")
+            gpu = false
+        }
         model = loaded
         key = wanted
         onGpu = gpu
         val ms = (System.nanoTime() - started) / 1_000_000
-        log("model", "loaded ${file.name} (${humanSize(file.length())}, context ${settings.numCtx}, ${settings.threads} threads, ${if (gpu) "GPU" else "CPU"}) in ${"%.1fs".format(java.util.Locale.US, ms / 1000.0)}")
+        val where = when {
+            !gpu -> "CPU"
+            loaded.gpuLayers > 0 -> "GPU, ${loaded.gpuLayers} layers"
+            else -> "GPU"
+        }
+        log("model", "loaded ${file.name} (${humanSize(file.length())}, context ${settings.numCtx}, ${settings.threads} threads, $where) in ${"%.1fs".format(java.util.Locale.US, ms / 1000.0)}")
         loaded.backend.lines().filter { it.isNotBlank() }.take(12).forEach { log("backend", it.trim()) }
     }
 

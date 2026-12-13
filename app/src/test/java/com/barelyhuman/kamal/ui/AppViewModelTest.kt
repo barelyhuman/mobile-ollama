@@ -52,6 +52,7 @@ class AppViewModelTest {
 
     private class Loaded(private val model: ModelClient) : LoadedModel, ModelClient by model {
         var closed = false
+        override var gpuLayers: Int = -1
         override fun close() { closed = true }
     }
 
@@ -60,6 +61,8 @@ class AppViewModelTest {
     private val loaded = mutableListOf<Loaded>()
     private val gpuRequests = mutableListOf<Boolean>()
     private var gpuLoadFails = false
+    /** What the fake engine says it put on the GPU; -1 keeps the common "it does not say" case. */
+    private var gpuLayersTaken = -1
     private lateinit var guard: GpuGuard
 
     private fun deps(model: () -> ModelClient = { object : ModelClient { override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, options: GenOptions, onReasoning: (String) -> Unit, onText: (String) -> Unit) = ModelReply(Message.assistant("ok")) } }, hub: HuggingFaceClient? = null): AppDeps {
@@ -73,7 +76,7 @@ class AppViewModelTest {
             loadModel = { _, _, gpu ->
                 gpuRequests += gpu
                 if (gpu && gpuLoadFails) throw java.io.IOException("no usable GPU driver")
-                Loaded(model()).also { loaded += it }
+                Loaded(model()).also { it.gpuLayers = if (gpu) gpuLayersTaken else 0; loaded += it }
             },
             totalRamBytes = { 8_000_000_000 },
         )
@@ -411,6 +414,23 @@ class AppViewModelTest {
         } finally {
             KillSwitch.kill = originalKill
         }
+    }
+
+    @Test fun `a GPU load that took no layers is not treated as one`() = runTest {
+        gpuLayersTaken = 0
+        val gate = CompletableDeferred<Unit>()
+        val blocking = object : ModelClient {
+            override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, options: GenOptions, onReasoning: (String) -> Unit, onText: (String) -> Unit): ModelReply {
+                gate.await(); return ModelReply(Message.assistant("never"))
+            }
+        }
+        val d = deps(model = { blocking }); install()
+        val v = vm(d)
+        v.newThread()
+        v.send("go")
+        // Nothing runs on the GPU, so a kill now must not be blamed on it.
+        assertFalse("not armed when the GPU took no layers", guard.wasInterrupted())
+        assertEquals(listOf(true), gpuRequests)
     }
 
     // --- model kept loaded ---

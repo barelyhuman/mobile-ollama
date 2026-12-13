@@ -12,6 +12,9 @@ interface NativeApi {
     /** What the backends said while loading: which devices were found and how many layers went to the GPU. */
     fun backendLog(): String = ""
 
+    /** How many of the model's layers the load actually put on the GPU; 0 when it ran on the CPU. */
+    fun gpuLayers(handle: Long): Int = 0
+
     /**
      * Applies the model's chat template to [messagesJson] (and [toolsJson], `[]` for none), generates, and calls
      * [onPiece] with each piece of text as it is produced (on [CHANNEL_CONTENT] or [CHANNEL_REASONING]); returning
@@ -63,6 +66,7 @@ object JniApi : NativeApi {
     private external fun nativeInit(dir: ByteArray, cacheDir: ByteArray)
     private external fun nativeBackendLog(): ByteArray
     private external fun nativeLoad(path: ByteArray, contextTokens: Int, threads: Int, gpu: Boolean): Long
+    private external fun nativeGpuLayers(handle: Long): Int
     private external fun nativeChat(handle: Long, messages: ByteArray, tools: ByteArray, temperature: Float, maxTokens: Int, think: Boolean, callback: BytesCallback): ByteArray
     private external fun nativeCountTokens(handle: Long, messages: ByteArray, tools: ByteArray, think: Boolean): Int
     private external fun nativeInterrupt(handle: Long)
@@ -77,6 +81,8 @@ object JniApi : NativeApi {
     }
 
     override fun backendLog(): String = String(nativeBackendLog(), Charsets.UTF_8)
+
+    override fun gpuLayers(handle: Long): Int = nativeGpuLayers(handle)
 
     override fun chat(handle: Long, messagesJson: String, toolsJson: String, temperature: Float, maxTokens: Int, think: Boolean, onPiece: PieceCallback): String =
         String(

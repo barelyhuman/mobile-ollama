@@ -1,6 +1,7 @@
-# 09 Status (updated 2026-12-12)
+# 09 Status (updated 2026-12-13)
 
-Branch `rewrite` (from `main`; `kamal-legacy` tags the old app). Nothing pushed yet.
+Branch `rewrite`, PR #24 open. Released as `-bot.N` pre-releases (GitHub + Obtainium); `0.2.0-bot.5` is the newest.
+`kamal-legacy` tags the old app.
 
 ## Done
 - Reset: runner, bootstrap, evals, remote tooling and docs removed; `agent` became `assistant`.
@@ -38,3 +39,29 @@ copy of the weights), correctness of output.
 6. Release build: enable R8 with JNI keep rules, strip native libs (debug APK is 213 MB because of symbols; stripped native code is ~18 MB), verify signing key matches the CI secret.
 7. Native crash marker (unclean-exit file) since the Java crash handler cannot see SIGSEGV.
 8. Later: vision (mmproj), voice, document Q&A, KV reuse/sessions, GPU backends (all deliberately deferred by the simplicity rule).
+
+
+## bot.5 (2026-12-13)
+- Model stays loaded between replies (`EngineHolder`), KV prefix reuse in the native engine (`cached_tokens`), shorter persona and tool
+  descriptions, per-thread Think, ThoughtChip, Continue link, status line (Loading/Reading/Writing), 50 ms streaming throttle, bottom
+  anchored scroll + "Jump to latest", Recommended list, engine warnings in the shared log, R8 with `-dontobfuscate`, 16 KB page
+  alignment (`ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES`), `check-apk.sh` gate, NDK pinned in the app module (native libs stripped: APK
+  9.9 MB, was ~50 MB).
+
+## bot.6 (2026-12-13) — from the first phone log of bot.5
+The log showed three things: the backend log was not per-load (so its "offloaded 0 layers" lines belonged to an *earlier*, CPU load
+and were reported under the newest load), the native log file was full of model-loading dots, and the app had been killed while
+generating with the GPU on (context 16384), which the GPU guard then reported as a GPU failure.
+- Native: `GGML_LOG_LEVEL_CONT` (the "." progress output) is no longer logged; the backend log is cleared at every load; the real
+  number of layers llama.cpp put on the GPU is read back and exposed (`kamal_gpu_layers` → `LlamaEngine.gpuLayers`).
+- App: the model line says "CPU" or "GPU, N layers" from that count, and when the GPU takes no layers the model is treated as a CPU
+  load (so the guard is not armed and a later kill is not blamed on the GPU).
+- Memory: context is capped at 8192 (a 4B model at 16384 needs ~2.4 GB for the KV cache alone) and automatic threads are one fewer
+  than the fast cores (2-3), so the screen keeps a core while the model writes.
+- Tests: engine/app suites green (engine 11, app 127), including "a GPU load that took no layers is not treated as one".
+
+## Open
+- Is the GPU actually offloading for a hybrid model (Granite 4.0 H is 36 Mamba + 4 attention layers)? The next phone log answers it
+  (`GPU, N layers`, tok/s). If OpenCL is slower than the CPU there, the setting must stay off for those models.
+- Hybrid models (Granite 4.0 H, LFM2, Qwen3.5) still re-read the prompt: no state checkpoints.
+- Unverified on a phone: thread pinning, per-load backend lines, engine log capture.

@@ -49,11 +49,22 @@ class ChatCall
  */
 class LlamaEngine(private val api: NativeApi, val modelPath: String, contextTokens: Int, threads: Int, val gpu: Boolean = false) : AutoCloseable {
     private val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "kamal-native").apply { isDaemon = true } }
-    private val handle: Long = try {
-        executor.submit<Long> { api.load(modelPath, contextTokens, threads, gpu) }.get()
-    } catch (e: ExecutionException) {
-        executor.shutdown()
-        throw (e.cause ?: e)
+    private val handle: Long
+    /** How many of the model's layers the load actually put on the GPU; 0 when it runs on the CPU. */
+    val gpuLayers: Int
+
+    init {
+        try {
+            val (h, layers) = executor.submit<Pair<Long, Int>> {
+                val loaded = api.load(modelPath, contextTokens, threads, gpu)
+                loaded to api.gpuLayers(loaded)
+            }.get()
+            handle = h
+            gpuLayers = if (gpu) layers else 0
+        } catch (e: ExecutionException) {
+            executor.shutdown()
+            throw (e.cause ?: e)
+        }
     }
 
     /** What the backends reported while this model loaded (devices found, layers on the GPU). */

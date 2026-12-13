@@ -66,6 +66,11 @@ Java_com_barelyhuman_kamal_engine_JniApi_nativeCountTokens(JNIEnv * env, jobject
     return kamal_count_tokens(reinterpret_cast<kamal_engine *>(handle), to_string(env, messages), to_string(env, tools), think == JNI_TRUE);
 }
 
+extern "C" JNIEXPORT jint JNICALL
+Java_com_barelyhuman_kamal_engine_JniApi_nativeGpuLayers(JNIEnv *, jobject, jlong handle) {
+    return kamal_gpu_layers(reinterpret_cast<kamal_engine *>(handle));
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_barelyhuman_kamal_engine_JniApi_nativeSetLogFile(JNIEnv * env, jobject, jbyteArray path) {
     kamal_set_log_file(to_string(env, path));
