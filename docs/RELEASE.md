@@ -38,3 +38,14 @@ instead to change the base (for example `0.3.0-bot.0`).
 
 To take a bot build back: `gh release delete v0.2.0-bot.1 --cleanup-tag --yes` removes the release and its tag. The number is
 free to use again, but a phone that already installed it keeps that version code, so prefer a new number over reusing one.
+
+## What the release build does to the APK
+- **R8 is on** (`isMinifyEnabled`, `isShrinkResources`) but **obfuscation is off** (`-dontobfuscate`): crash reports show
+  stack traces to the user, so names must stay readable. The JNI entry points (`JniApi`, `EngineException(String)`,
+  `BytesCallback` and its implementations) are kept by `engine/consumer-rules.pro`; add a keep rule there for anything new
+  that native code looks up by name. PRs build a release APK with a throwaway key so shrinker problems show up early.
+- **16 KB page alignment**: native libs are linked with `ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON` so they load on Android 15
+  devices with 16 KB pages. `scripts/check-apk.sh <apk>` (run by both workflows) fails if any `lib/arm64-v8a/*.so` has a
+  LOAD segment aligned below 0x4000, and also checks the engine libs are present, `libOpenCL.so` is absent and no other ABI ships.
+- **Unstripped native libraries** are uploaded by the Release workflow as the `kamal-<version>-native-symbols` artifact.
+  Use them (e.g. with `ndk-stack`) to symbolize native crashes from that release.
