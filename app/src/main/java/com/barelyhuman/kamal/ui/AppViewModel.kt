@@ -96,6 +96,8 @@ class AppDeps(
     val crashReport: () -> String? = { null },
     val clearCrashReport: () -> Unit = {},
     val log: AppLog? = null,
+    /** The model engine's own warnings and errors (native code), for the shared log. */
+    val engineLog: () -> String = { "" },
     /** Lines about cloud machines the old version created (see LegacyMachines), empty once dismissed. */
     val legacyMachines: () -> List<String> = { emptyList() },
     val dismissLegacyMachines: () -> Unit = {},
@@ -118,6 +120,8 @@ class AppDeps(
                     // First use loads the native libraries (and tells them where the per-CPU and GPU backends are installed,
                     // and where the GPU driver may keep its compiled kernels so they are not rebuilt on every load).
                     JniApi.init(context.applicationInfo.nativeLibraryDir, File(context.cacheDir, "gpu-kernels").also { it.mkdirs() }.path)
+                    // Engine warnings and errors (and a native abort's message) go here, written so they survive a crash.
+                    JniApi.setLogFile(engineLogFile(context).path)
                     val engine = LlamaEngine(JniApi, file.path, s.numCtx, s.threads, gpu)
                     val client = LlamaModelClient(engine, temperature = s.temperature.toFloat())
                     object : LoadedModel, ModelClient by client {
@@ -135,6 +139,7 @@ class AppDeps(
                 crashReport = crashes::pending,
                 clearCrashReport = crashes::clear,
                 log = log,
+                engineLog = { engineLogFile(context).takeIf { it.isFile }?.readText()?.takeLast(20_000).orEmpty() },
                 legacyMachines = { LegacyMachines.read(context) },
                 dismissLegacyMachines = { LegacyMachines.dismiss(context) },
                 onTrimMemory = { listener ->
@@ -790,10 +795,15 @@ class AppViewModel(
 
     fun exportLogFile(header: String): File? {
         val log = deps.log ?: return null
-        return File(log.file.parentFile, "share.log").also { it.writeText(log.exportText(header)) }
+        return File(log.file.parentFile, "share.log").also { it.writeText(withEngineLog(log.exportText(header))) }
     }
 
-    fun logText(header: String): String = deps.log?.exportText(header).orEmpty()
+    fun logText(header: String): String = withEngineLog(deps.log?.exportText(header).orEmpty())
+
+    private fun withEngineLog(text: String): String {
+        val engine = deps.engineLog()
+        return if (engine.isBlank()) text else "$text\n\n--- model engine ---\n$engine"
+    }
 
     private fun secs(ms: Long?) = if (ms == null) "?" else "%.1fs".format(java.util.Locale.US, ms / 1000.0)
 
@@ -806,3 +816,6 @@ class AppViewModel(
         }
     }
 }
+
+/** Where the native engine appends its warnings and errors. */
+fun engineLogFile(context: Context): File = File(context.filesDir, "logs/engine.log").also { it.parentFile?.mkdirs() }
