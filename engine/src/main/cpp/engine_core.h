@@ -20,17 +20,36 @@ std::string kamal_backend_log();
 
 // use_gpu: put all layers on the GPU when a GPU backend is available; false keeps everything on the CPU.
 // Returns nullptr and sets error if the model cannot be loaded.
+// n_threads <= 0 means auto: the number of big CPU cores (2..4) on phones with mixed cores. The compute threads are
+// pinned to the big cores whenever that many exist; elsewhere (x86, uniform CPUs) nothing is pinned.
 kamal_engine * kamal_load(const std::string & path, int n_ctx, int n_threads, bool use_gpu, std::string & error);
 
-// Runs one chat turn. on_piece gets visible text as it is produced (always whole UTF-8 characters);
-// returning false stops generation. The return value is JSON:
-//   {"content","reasoning","tool_calls":[{"id","name","arguments"}],"prompt_tokens","completion_tokens","prompt_ms","gen_ms","stop"}
-// or {"error": "..."}.
+// Text channels of the stream callback.
+enum { KAMAL_CHANNEL_CONTENT = 0, KAMAL_CHANNEL_REASONING = 1 };
+
+// Runs one chat turn. on_piece gets text as it is produced (channel: content or reasoning; always whole UTF-8
+// characters); returning false stops generation. The KV cache is kept between calls, so only the part of the prompt
+// that differs from the previous call is read again (set KAMAL_NO_KV_REUSE=1 to turn that off). The return value is JSON:
+//   {"content","reasoning","tool_calls":[{"id","name","arguments"}],"prompt_tokens","cached_tokens","completion_tokens","prompt_ms","gen_ms","stop"}
+// or {"error": "..."}. stop is one of eos, stop, length, abort.
 std::string kamal_chat(kamal_engine * e, const std::string & messages_json, const std::string & tools_json,
                        float temperature, int max_tokens, bool think,
-                       const std::function<bool(const std::string &)> & on_piece);
+                       const std::function<bool(int channel, const std::string &)> & on_piece);
+
+// Size of the prompt kamal_chat would build for these messages and tools, in tokens; -1 if it cannot be built.
+int kamal_count_tokens(kamal_engine * e, const std::string & messages_json, const std::string & tools_json, bool think);
+
+// WARN/ERROR lines from the native libraries: the last ~200 are kept in memory, and once a file is set they are
+// also appended to it (bounded to ~256 KB) with plain write(), so they survive a native crash. A ggml abort
+// writes its message there too.
+void kamal_set_log_file(const std::string & path);
+std::string kamal_recent_log();
 
 // Asks a kamal_chat running on another thread to stop as soon as it can. Safe to call from any thread.
 void kamal_interrupt(kamal_engine * e);
+
+// Forgets an interrupt nobody consumed. kamal_chat does not reset the flag itself (a reset at its start could swallow an
+// interrupt that arrived just before it), so the caller clears it between calls, when no interrupt can be in flight.
+void kamal_clear_interrupt(kamal_engine * e);
 
 void kamal_free(kamal_engine * e);

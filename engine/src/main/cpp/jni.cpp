@@ -49,16 +49,31 @@ Java_com_barelyhuman_kamal_engine_JniApi_nativeChat(JNIEnv * env, jobject, jlong
                                                     jfloat temperature, jint max_tokens, jboolean think, jobject callback) {
     auto * e = reinterpret_cast<kamal_engine *>(handle);
     jclass cb_class = env->GetObjectClass(callback);
-    jmethodID on_bytes = env->GetMethodID(cb_class, "onBytes", "([B)Z");
+    jmethodID on_bytes = env->GetMethodID(cb_class, "onBytes", "(I[B)Z");
 
     const std::string result = kamal_chat(e, to_string(env, messages), to_string(env, tools), temperature, max_tokens, think,
-        [&](const std::string & piece) {
+        [&](int channel, const std::string & piece) {
             jbyteArray bytes = to_bytes(env, piece);
-            const jboolean keep_going = env->CallBooleanMethod(callback, on_bytes, bytes);
+            const jboolean keep_going = env->CallBooleanMethod(callback, on_bytes, (jint) channel, bytes);
             env->DeleteLocalRef(bytes);
             return keep_going == JNI_TRUE && !env->ExceptionCheck();
         });
     return to_bytes(env, result);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_barelyhuman_kamal_engine_JniApi_nativeCountTokens(JNIEnv * env, jobject, jlong handle, jbyteArray messages, jbyteArray tools, jboolean think) {
+    return kamal_count_tokens(reinterpret_cast<kamal_engine *>(handle), to_string(env, messages), to_string(env, tools), think == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_barelyhuman_kamal_engine_JniApi_nativeSetLogFile(JNIEnv * env, jobject, jbyteArray path) {
+    kamal_set_log_file(to_string(env, path));
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_barelyhuman_kamal_engine_JniApi_nativeRecentLog(JNIEnv * env, jobject) {
+    return to_bytes(env, kamal_recent_log());
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -69,4 +84,9 @@ Java_com_barelyhuman_kamal_engine_JniApi_nativeInterrupt(JNIEnv *, jobject, jlon
 extern "C" JNIEXPORT void JNICALL
 Java_com_barelyhuman_kamal_engine_JniApi_nativeFree(JNIEnv *, jobject, jlong handle) {
     kamal_free(reinterpret_cast<kamal_engine *>(handle));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_barelyhuman_kamal_engine_JniApi_nativeClearInterrupt(JNIEnv *, jobject, jlong handle) {
+    kamal_clear_interrupt(reinterpret_cast<kamal_engine *>(handle));
 }

@@ -2,17 +2,31 @@
 
 #include "chat.h"
 #include "common.h"
+#include "ggml-backend.h"
+#include "ggml-cpu.h"
 #include "json.h"
 #include "llama.h"
 #include "sampling.h"
 
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
+#include <fstream>
 #include <mutex>
+#include <thread>
 #include <vector>
+
+#ifdef __ANDROID__
+#include <android/log.h>
+#include <android/set_abort_message.h>
+#endif
 
 struct kamal_engine {
     llama_model *             model = nullptr;
@@ -21,10 +35,24 @@ struct kamal_engine {
     int                       n_ctx   = 0;
     int                       n_batch = 512;
     std::atomic<bool>         abort{false};
+
+    // Tokens actually decoded into sequence 0 of the KV cache, in order: what the next call may reuse.
+    std::vector<llama_token>  cached;
+    bool                      reuse = true;
+
+    ggml_threadpool_t         threadpool = nullptr;
+    decltype(ggml_threadpool_free) * threadpool_free = nullptr;
 };
 
-static std::mutex g_log_mutex;
-static std::string g_backend_log;
+// --- native log: ring buffer, optional file, logcat ---
+
+static std::mutex             g_log_mutex;
+static std::string            g_backend_log;
+static std::deque<std::string> g_recent;
+static int                    g_log_fd   = -1;
+static size_t                 g_log_size = 0;
+static const size_t           LOG_FILE_MAX = 256 * 1024;
+static const size_t           LOG_RING_MAX = 200;
 
 static bool is_backend_line(const char * text) {
     static const char * keywords[] = {"offload", "OpenCL", "Adreno", "ggml_opencl", "device", "backend", "GPU", "Vulkan", "CPU buffer", "model buffer"};
@@ -32,14 +60,49 @@ static bool is_backend_line(const char * text) {
     return false;
 }
 
-static void log_to_stderr(enum ggml_log_level level, const char * text, void *) {
-    // Warnings and errors to stderr: the default info output is very chatty. The few info lines about which
-    // device the model went to are kept so the app can show them (bounded, so a long session cannot grow it).
+// Appends to the log file with plain write(); when it grows past the limit the oldest half is dropped. Caller holds g_log_mutex.
+static void log_file_append(const char * data, size_t n) {
+    if (g_log_fd < 0 || n == 0) return;
+    if (g_log_size + n > LOG_FILE_MAX) {
+        std::string all((size_t) g_log_size, '\0');
+        const ssize_t got = pread(g_log_fd, all.data(), all.size(), 0);
+        if (got > 0) {
+            size_t cut = (size_t) got / 2;
+            const size_t nl = all.find('\n', cut);
+            cut = nl == std::string::npos ? cut : nl + 1;
+            if (ftruncate(g_log_fd, 0) == 0) {
+                g_log_size = 0;
+                const size_t keep = (size_t) got - cut;
+                if (keep > 0 && write(g_log_fd, all.data() + cut, keep) == (ssize_t) keep) g_log_size = keep;
+            }
+        } else {
+            if (ftruncate(g_log_fd, 0) == 0) g_log_size = 0;
+        }
+    }
+    const ssize_t w = write(g_log_fd, data, n);
+    if (w > 0) g_log_size += (size_t) w;
+}
+
+static void log_callback(enum ggml_log_level level, const char * text, void *) {
+    // Warnings and errors to stderr, logcat, the ring buffer and the log file: the default info output is very
+    // chatty. The few info lines about which device the model went to are kept so the app can show them (bounded,
+    // so a long session cannot grow it).
+    std::lock_guard<std::mutex> lock(g_log_mutex);
     if (level >= GGML_LOG_LEVEL_WARN) {
         fputs(text, stderr);
+#ifdef __ANDROID__
+        __android_log_print(level >= GGML_LOG_LEVEL_ERROR ? ANDROID_LOG_ERROR : ANDROID_LOG_WARN, "kamal-engine", "%s", text);
+#endif
+        std::string line(text);
+        while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
+        if (!line.empty()) {
+            g_recent.push_back(line);
+            while (g_recent.size() > LOG_RING_MAX) g_recent.pop_front();
+        }
+        log_file_append(text, strlen(text));
+        if (!line.empty() && text[strlen(text) - 1] != '\n') log_file_append("\n", 1);
     }
     if (level >= GGML_LOG_LEVEL_INFO && is_backend_line(text)) {
-        std::lock_guard<std::mutex> lock(g_log_mutex);
         if (g_backend_log.size() < 6000) g_backend_log += text;
     }
 }
@@ -49,6 +112,36 @@ std::string kamal_backend_log() {
     return g_backend_log;
 }
 
+std::string kamal_recent_log() {
+    std::lock_guard<std::mutex> lock(g_log_mutex);
+    std::string out;
+    for (const auto & l : g_recent) { out += l; out += '\n'; }
+    return out;
+}
+
+void kamal_set_log_file(const std::string & path) {
+    std::lock_guard<std::mutex> lock(g_log_mutex);
+    if (g_log_fd >= 0) { close(g_log_fd); g_log_fd = -1; }
+    if (path.empty()) return;
+    g_log_fd = open(path.c_str(), O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    if (g_log_fd < 0) return;
+    const off_t end = lseek(g_log_fd, 0, SEEK_END);
+    g_log_size = end > 0 ? (size_t) end : 0;
+}
+
+// ggml is about to abort(): leave the reason where a post-mortem can find it. Only async-signal-safe-ish calls, no locks.
+static void on_ggml_abort(const char * message) {
+    if (g_log_fd >= 0 && message) {
+        const char head[] = "ggml abort: ";
+        if (write(g_log_fd, head, sizeof head - 1) < 0) {}
+        if (write(g_log_fd, message, strlen(message)) < 0) {}
+        if (write(g_log_fd, "\n", 1) < 0) {}
+    }
+#ifdef __ANDROID__
+    android_set_abort_message(message ? message : "ggml abort");
+#endif
+}
+
 void kamal_backend_init(const std::string & backend_dir, const std::string & cache_dir) {
     static std::once_flag once;
     std::call_once(once, [&] {
@@ -56,7 +149,8 @@ void kamal_backend_init(const std::string & backend_dir, const std::string & cac
             // Compiling the GPU kernels takes seconds; the driver backend keeps the result in this folder.
             setenv("GGML_OPENCL_KERNEL_CACHE_DIR", cache_dir.c_str(), 1);
         }
-        llama_log_set(log_to_stderr, nullptr);
+        llama_log_set(log_callback, nullptr);
+        ggml_set_abort_callback(on_ggml_abort);
         if (backend_dir.empty()) {
             ggml_backend_load_all();
         } else {
@@ -66,8 +160,48 @@ void kamal_backend_init(const std::string & backend_dir, const std::string & cac
     });
 }
 
+// --- CPU cores ---
+
+static long read_long(const std::string & path) {
+    std::ifstream f(path);
+    long v = -1;
+    if (!(f >> v)) return -1;
+    return v;
+}
+
+// The CPUs that are "big": capacity (or, failing that, max frequency) at least 80% of the strongest core's.
+// Empty when the system does not say, or when all cores are alike (nothing to choose between).
+static std::vector<int> big_cores() {
+    std::vector<long> cap;
+    for (int i = 0; i < GGML_MAX_N_THREADS; i++) {
+        const std::string base = "/sys/devices/system/cpu/cpu" + std::to_string(i);
+        long v = read_long(base + "/cpu_capacity");
+        if (v <= 0) v = read_long(base + "/cpufreq/cpuinfo_max_freq");
+        if (v <= 0) {
+            // cpuN may be missing only past the last core; offline cores still have the directory.
+            if (access(base.c_str(), F_OK) != 0) break;
+        }
+        cap.push_back(v);
+    }
+    long mx = 0, mn = -1;
+    for (long v : cap) { mx = std::max(mx, v); if (v > 0 && (mn < 0 || v < mn)) mn = v; }
+    std::vector<int> big;
+    if (mx <= 0 || mn == mx) return big;
+    for (size_t i = 0; i < cap.size(); i++) if (cap[i] * 10 >= mx * 8) big.push_back((int) i);
+    return big;
+}
+
 kamal_engine * kamal_load(const std::string & path, int n_ctx, int n_threads, bool use_gpu, std::string & error) {
     auto * e = new kamal_engine();
+    e->reuse = !getenv("KAMAL_NO_KV_REUSE") || !strcmp(getenv("KAMAL_NO_KV_REUSE"), "0");
+
+    const std::vector<int> big = big_cores();
+    bool pin = false;
+    if (n_threads <= 0) {
+        n_threads = big.empty() ? std::max(2, std::min(4, (int) std::thread::hardware_concurrency())) : std::max(2, std::min(4, (int) big.size()));
+    }
+    pin = (int) big.size() >= n_threads;
+
     llama_model_params mp = llama_model_default_params();
     // The default is "all layers on any GPU there is"; say 0 explicitly when the GPU is switched off.
     mp.n_gpu_layers = use_gpu ? -1 : 0;
@@ -93,10 +227,31 @@ kamal_engine * kamal_load(const std::string & path, int n_ctx, int n_threads, bo
         return nullptr;
     }
     e->n_ctx = (int) llama_n_ctx(e->ctx);
+
+    // Our own thread pool, so the threads are created once and (on phones with mixed cores) stay on the big cores.
+    // With dynamically loaded backends the functions come from the CPU backend's registry.
+    if (auto * cpu_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) {
+        auto * reg = ggml_backend_dev_backend_reg(cpu_dev);
+        auto * new_fn = (decltype(ggml_threadpool_new) *) ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_new");
+        e->threadpool_free = (decltype(ggml_threadpool_free) *) ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_free");
+        if (new_fn && e->threadpool_free) {
+            ggml_threadpool_params tpp = ggml_threadpool_params_default(n_threads);
+            if (pin) {
+                for (int i = 0; i < (int) big.size() && big[i] < GGML_MAX_N_THREADS; i++) tpp.cpumask[big[i]] = true;
+                tpp.strict_cpu = true;
+            }
+            e->threadpool = new_fn(&tpp);
+            if (e->threadpool) llama_attach_threadpool(e->ctx, e->threadpool, nullptr);
+            else fprintf(stderr, "kamal: could not create a thread pool; using ggml's default threads\n");
+        }
+    }
+    fprintf(stderr, "kamal: %d threads%s (%d big cores found)\n", n_threads, pin && e->threadpool ? ", pinned to the big cores" : "", (int) big.size());
+
     e->tmpls = common_chat_templates_init(e->model, "");
     if (!e->tmpls) {
         error = "This model has no usable chat template.";
         llama_free(e->ctx);
+        if (e->threadpool) e->threadpool_free(e->threadpool);
         llama_model_free(e->model);
         delete e;
         return nullptr;
@@ -108,10 +263,15 @@ void kamal_interrupt(kamal_engine * e) {
     if (e) e->abort = true;
 }
 
+void kamal_clear_interrupt(kamal_engine * e) {
+    if (e) e->abort = false;
+}
+
 void kamal_free(kamal_engine * e) {
     if (!e) return;
     e->tmpls.reset();
     llama_free(e->ctx);
+    if (e->threadpool) e->threadpool_free(e->threadpool);
     llama_model_free(e->model);
     delete e;
 }
@@ -164,36 +324,96 @@ static bool ends_with(const std::string & s, const std::string & suffix) {
 
 // --- chat ---
 
+namespace {
+
+// Whole-UTF-8 streaming of one text channel: only text that extends what was already sent goes out (the parser may
+// reinterpret earlier text, for example when a tool call starts).
+struct stream_channel {
+    std::string sent, pending;
+    // Returns the new text that can be sent now (possibly empty).
+    std::string advance(const std::string & full) {
+        std::string out;
+        if (full.size() > sent.size() + pending.size() && full.compare(0, sent.size() + pending.size(), sent + pending) == 0) {
+            pending += full.substr(sent.size() + pending.size());
+            const size_t ok = valid_utf8_prefix(pending);
+            if (ok > 0) {
+                out = pending.substr(0, ok);
+                sent += out;
+                pending.erase(0, ok);
+            }
+        }
+        return out;
+    }
+};
+
+} // namespace
+
+static common_chat_templates_inputs make_inputs(const std::string & messages_json, const std::string & tools_json, bool think) {
+    common_chat_templates_inputs in;
+    in.messages            = common_chat_msgs_parse_oaicompat(common_json::parse(messages_json));
+    in.use_jinja           = true;
+    in.add_generation_prompt = true;
+    in.reasoning_format    = COMMON_REASONING_FORMAT_AUTO;
+    in.enable_thinking     = think;
+    in.parallel_tool_calls = false;
+    if (!tools_json.empty() && tools_json != "[]") {
+        in.tools       = common_chat_tools_parse_oaicompat(common_json::parse(tools_json));
+        in.tool_choice = COMMON_CHAT_TOOL_CHOICE_AUTO;
+    }
+    return in;
+}
+
+// Text the app sent (parts marked as input) is tokenized without special tokens, so a message that
+// contains "<|im_start|>" cannot forge a turn. Template text keeps its special tokens.
+static std::vector<llama_token> tokenize_session(const common_chat_session & session, const llama_vocab * vocab) {
+    std::vector<llama_token> prompt;
+    bool first = true;
+    for (const auto & part : session.prompt().parts) {
+        auto t = common_tokenize(vocab, part.text, /*add_special*/ first, /*parse_special*/ !part.is_input);
+        prompt.insert(prompt.end(), t.begin(), t.end());
+        first = false;
+    }
+    return prompt;
+}
+
+int kamal_count_tokens(kamal_engine * e, const std::string & messages_json, const std::string & tools_json, bool think) {
+    try {
+        const llama_vocab * vocab = llama_model_get_vocab(e->model);
+        common_chat_templates_inputs in = make_inputs(messages_json, tools_json, think);
+        common_chat_session session(e->tmpls.get(), vocab, in);
+        return (int) tokenize_session(session, vocab).size();
+    } catch (...) {
+        return -1;
+    }
+}
+
+// After a failed or interrupted decode: make `cached` describe what is really in the KV cache.
+static void resync_cache(kamal_engine * e) {
+    llama_memory_t mem = llama_get_memory(e->ctx);
+    const llama_pos top = llama_memory_seq_pos_max(mem, 0);
+    if (top < 0 || (size_t) top + 1 > e->cached.size()) {
+        // Empty, or holds something we did not record: unsure, so start over.
+        llama_memory_clear(mem, true);
+        e->cached.clear();
+    } else {
+        e->cached.resize((size_t) top + 1);
+    }
+}
+
+static void reset_cache(kamal_engine * e) {
+    llama_memory_clear(llama_get_memory(e->ctx), true);
+    e->cached.clear();
+}
+
 std::string kamal_chat(kamal_engine * e, const std::string & messages_json, const std::string & tools_json,
                        float temperature, int max_tokens, bool think,
-                       const std::function<bool(const std::string &)> & on_piece) {
+                       const std::function<bool(int, const std::string &)> & on_piece) {
     try {
-        e->abort = false;
         const llama_vocab * vocab = llama_model_get_vocab(e->model);
 
-        common_chat_templates_inputs in;
-        in.messages            = common_chat_msgs_parse_oaicompat(common_json::parse(messages_json));
-        in.use_jinja           = true;
-        in.add_generation_prompt = true;
-        in.reasoning_format    = COMMON_REASONING_FORMAT_AUTO;
-        in.enable_thinking     = think;
-        in.parallel_tool_calls = false;
-        if (!tools_json.empty() && tools_json != "[]") {
-            in.tools       = common_chat_tools_parse_oaicompat(common_json::parse(tools_json));
-            in.tool_choice = COMMON_CHAT_TOOL_CHOICE_AUTO;
-        }
-
+        common_chat_templates_inputs in = make_inputs(messages_json, tools_json, think);
         common_chat_session session(e->tmpls.get(), vocab, in);
-
-        // Text the app sent (parts marked as input) is tokenized without special tokens, so a message that
-        // contains "<|im_start|>" cannot forge a turn. Template text keeps its special tokens.
-        std::vector<llama_token> prompt;
-        bool first = true;
-        for (const auto & part : session.prompt().parts) {
-            auto t = common_tokenize(vocab, part.text, /*add_special*/ first, /*parse_special*/ !part.is_input);
-            prompt.insert(prompt.end(), t.begin(), t.end());
-            first = false;
-        }
+        const std::vector<llama_token> prompt = tokenize_session(session, vocab);
         const int n_prompt = (int) prompt.size();
         if (n_prompt == 0) return error_json("The prompt came out empty.");
         if (n_prompt + 16 > e->n_ctx) {
@@ -202,7 +422,27 @@ std::string kamal_chat(kamal_engine * e, const std::string & messages_json, cons
         }
         max_tokens = std::min(max_tokens, e->n_ctx - n_prompt - 1);
 
-        llama_memory_clear(llama_get_memory(e->ctx), true);
+        // Reuse what the cache already holds: the longest common prefix of the previous sequence and this prompt.
+        // At least one prompt token is always decoded, because the logits for the first new token come from it.
+        llama_memory_t mem = llama_get_memory(e->ctx);
+        int n_past = 0;
+        if (!e->reuse) {
+            reset_cache(e);
+        } else {
+            const size_t lim = std::min(e->cached.size(), prompt.size());
+            while ((size_t) n_past < lim && e->cached[n_past] == prompt[n_past]) n_past++;
+            if (n_past == n_prompt) n_past--;
+            if ((size_t) n_past < e->cached.size()) {
+                // Models with recurrent state (Granite 4.0 H, LFM2, Qwen3.5, ...) cannot drop just a tail: then everything is read again.
+                // TODO: state checkpoints would let those models reuse a prefix too.
+                if (!llama_memory_seq_rm(mem, 0, n_past, -1)) {
+                    llama_memory_clear(mem, true);
+                    e->cached.clear();
+                    n_past = 0;
+                }
+            }
+            e->cached.resize((size_t) n_past);
+        }
 
         common_params_sampling sp;
         sp.temp = temperature;
@@ -212,25 +452,31 @@ std::string kamal_chat(kamal_engine * e, const std::string & messages_json, cons
 
         using clock = std::chrono::steady_clock;
         const auto t_start = clock::now();
+        auto ms = [](clock::time_point a, clock::time_point b) { return (long long) std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count(); };
 
-        // Prompt, in chunks the context accepts.
+        // The part of the prompt not cached yet, in chunks the context accepts.
         common_batch batch(e->ctx);
-        for (int i = 0; i < n_prompt; i += e->n_batch) {
+        for (int i = n_past; i < n_prompt; i += e->n_batch) {
             const int n = std::min(e->n_batch, n_prompt - i);
             batch.clear();
             for (int j = 0; j < n; j++) batch.add(prompt[i + j], i + j, 0, i + j == n_prompt - 1);
             const int rc = llama_process(e->ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
-            if (rc == 2 || e->abort) return "{\"content\":\"\",\"reasoning\":\"\",\"tool_calls\":[],\"prompt_tokens\":" + std::to_string(n_prompt) + ",\"completion_tokens\":0,\"stop\":\"abort\"}";
-            if (rc != 0) return error_json("The model could not read the conversation (code " + std::to_string(rc) + ").");
+            if (rc == 2 || e->abort) {
+                resync_cache(e);
+                return "{\"content\":\"\",\"reasoning\":\"\",\"tool_calls\":[],\"prompt_tokens\":" + std::to_string(n_prompt) + ",\"cached_tokens\":" + std::to_string(n_past) +
+                       ",\"completion_tokens\":0,\"prompt_ms\":" + std::to_string(ms(t_start, clock::now())) + ",\"gen_ms\":0,\"stop\":\"abort\"}";
+            }
+            if (rc != 0) { resync_cache(e); return error_json("The model could not read the conversation (code " + std::to_string(rc) + ")."); }
+            e->cached.insert(e->cached.end(), prompt.begin() + i, prompt.begin() + i + n);
         }
 
         const auto t_prompt_done = clock::now();
         const std::vector<std::string> stops = session.additional_stops();
-        std::string raw, sent, pending;
+        std::string raw;
+        stream_channel content_ch, reasoning_ch;
         std::string stop_reason = "length";
         int n_gen = 0;
         int pos = n_prompt;
-        bool wanted = true;
 
         for (; n_gen < max_tokens; n_gen++) {
             if (e->abort) { stop_reason = "abort"; break; }
@@ -244,18 +490,10 @@ std::string kamal_chat(kamal_engine * e, const std::string & messages_json, cons
             chunk.append(piece, tok);
             const common_chat_msg & msg = session.feed(chunk);
 
-            // Stream only text that extends what was already sent (the parser may reinterpret earlier text,
-            // for example when a tool call starts), and only whole UTF-8 characters.
-            if (msg.content.size() > sent.size() + pending.size() && msg.content.compare(0, sent.size() + pending.size(), sent + pending) == 0) {
-                pending += msg.content.substr(sent.size() + pending.size());
-                const size_t ok = valid_utf8_prefix(pending);
-                if (ok > 0) {
-                    const std::string out = pending.substr(0, ok);
-                    sent += out;
-                    pending.erase(0, ok);
-                    if (!on_piece(out)) { wanted = false; stop_reason = "abort"; break; }
-                }
-            }
+            const std::string r = reasoning_ch.advance(msg.reasoning_content);
+            if (!r.empty() && !on_piece(KAMAL_CHANNEL_REASONING, r)) { stop_reason = "abort"; break; }
+            const std::string c = content_ch.advance(msg.content);
+            if (!c.empty() && !on_piece(KAMAL_CHANNEL_CONTENT, c)) { stop_reason = "abort"; break; }
 
             bool hit_stop = false;
             for (const auto & s : stops) if (ends_with(raw, s)) { hit_stop = true; break; }
@@ -264,14 +502,16 @@ std::string kamal_chat(kamal_engine * e, const std::string & messages_json, cons
             batch.clear();
             batch.add(tok, pos++, 0, true);
             const int rc = llama_process(e->ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
-            if (rc == 2 || e->abort) { stop_reason = "abort"; break; }
-            if (rc != 0) return error_json(rc == 1 ? "The context window is full. Start a new thread or raise the context size in Settings."
-                                                   : "The model failed while writing (code " + std::to_string(rc) + ").");
+            if (rc == 2 || e->abort) { resync_cache(e); stop_reason = "abort"; break; }
+            if (rc != 0) {
+                resync_cache(e);
+                return error_json(rc == 1 ? "The context window is full. Start a new thread or raise the context size in Settings."
+                                          : "The model failed while writing (code " + std::to_string(rc) + ").");
+            }
+            e->cached.push_back(tok);
         }
-        (void) wanted;
 
         const auto t_end = clock::now();
-        auto ms = [](clock::time_point a, clock::time_point b) { return (long long) std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count(); };
         const common_chat_msg & final_msg = session.finish();
 
         std::string out = "{\"content\":" + json_string(final_msg.content) +
@@ -281,13 +521,15 @@ std::string kamal_chat(kamal_engine * e, const std::string & messages_json, cons
             if (i) out += ",";
             out += "{\"id\":" + json_string(c.id) + ",\"name\":" + json_string(c.name) + ",\"arguments\":" + json_string(c.arguments) + "}";
         }
-        out += "],\"prompt_tokens\":" + std::to_string(n_prompt) + ",\"completion_tokens\":" + std::to_string(n_gen) +
+        out += "],\"prompt_tokens\":" + std::to_string(n_prompt) + ",\"cached_tokens\":" + std::to_string(n_past) + ",\"completion_tokens\":" + std::to_string(n_gen) +
                ",\"prompt_ms\":" + std::to_string(ms(t_start, t_prompt_done)) + ",\"gen_ms\":" + std::to_string(ms(t_prompt_done, t_end)) +
                ",\"stop\":" + json_string(stop_reason) + "}";
         return out;
     } catch (const std::exception & ex) {
+        reset_cache(e);
         return error_json(ex.what());
     } catch (...) {
+        reset_cache(e);
         return error_json("The model engine failed in an unexpected way.");
     }
 }
