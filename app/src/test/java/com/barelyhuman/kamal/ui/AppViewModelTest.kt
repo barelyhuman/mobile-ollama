@@ -21,6 +21,7 @@ import com.barelyhuman.kamal.models.HuggingFaceClient
 import com.barelyhuman.kamal.models.ModelStore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -61,7 +62,7 @@ class AppViewModelTest {
     private var gpuLoadFails = false
     private lateinit var guard: GpuGuard
 
-    private fun deps(model: () -> ModelClient = { ScriptedModel(listOf(Message.assistant("ok"))) }, hub: HuggingFaceClient? = null): AppDeps {
+    private fun deps(model: () -> ModelClient = { object : ModelClient { override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, options: GenOptions, onReasoning: (String) -> Unit, onText: (String) -> Unit) = ModelReply(Message.assistant("ok")) } }, hub: HuggingFaceClient? = null): AppDeps {
         store = ModelStore(tmp.newFolder("models"))
         threads = FileThreadStore(tmp.newFolder("threads"))
         return AppDeps(
@@ -78,7 +79,8 @@ class AppViewModelTest {
         )
     }
 
-    private fun vm(d: AppDeps) = AppViewModel(d, runDispatcher = dispatcher, ioDispatcher = dispatcher)
+    private var now = 0L
+    private fun vm(d: AppDeps) = AppViewModel(d, runDispatcher = dispatcher, ioDispatcher = dispatcher, clock = { now })
 
     /** Downloads really run on an I/O thread, so wait (in real time) for their outcome. */
     private fun await(timeoutMs: Long = 10_000, condition: () -> Boolean) {
@@ -163,7 +165,7 @@ class AppViewModelTest {
         assertEquals(listOf("user", "assistant"), threads.messages(chat.threadId).map { it.role })
         assertEquals(RunState.Idle, threads.meta(chat.threadId)!!.runState)
         assertFalse(v.state.value.running)
-        assertTrue("the model is freed after the reply", loaded.single().closed)
+        assertFalse("the model stays loaded after the reply", loaded.single().closed)
         assertNull(v.state.value.error)
     }
 
@@ -188,7 +190,7 @@ class AppViewModelTest {
         assertEquals("Could not load the model: out of memory", v.state.value.error)
     }
 
-    @Test fun `stop ends a reply that is still being written and frees the model`() = runTest {
+    @Test fun `stop ends a reply that is still being written and keeps the model loaded`() = runTest {
         val gate = CompletableDeferred<Unit>()
         val blocking = object : ModelClient {
             override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, options: GenOptions, onReasoning: (String) -> Unit, onText: (String) -> Unit): ModelReply {
@@ -206,7 +208,8 @@ class AppViewModelTest {
         v.stop()
         assertFalse(v.state.value.running)
         assertEquals(RunState.Stopped, threads.meta(v.state.value.chat!!.threadId)!!.runState)
-        assertTrue(loaded.single().closed)
+        assertFalse(loaded.single().closed)
+        assertFalse("an idle model is not armed", guard.wasInterrupted())
     }
 
     @Test fun `closing the app stops a running reply, records it, and kills the process`() = runTest {
@@ -408,5 +411,341 @@ class AppViewModelTest {
         } finally {
             KillSwitch.kill = originalKill
         }
+    }
+
+    // --- model kept loaded ---
+
+    @Test fun `two replies load the model once`() {
+        val d = deps(); install()
+        val v = vm(d)
+        v.newThread()
+        v.send("one"); v.send("two")
+        assertEquals(1, loaded.size)
+        assertFalse(loaded.single().closed)
+        assertEquals(2, v.state.value.chat!!.items.count { it is ChatItem.Assistant })
+    }
+
+    @Test fun `changing the context size closes the model and loads again`() {
+        val d = deps(); install()
+        val v = vm(d)
+        v.newThread()
+        v.send("one")
+        v.saveSettings(v.state.value.settings.copy(numCtx = 8_192), "")
+        assertTrue("closed as soon as the settings are saved", loaded[0].closed)
+        v.send("two")
+        assertEquals(2, loaded.size)
+        assertFalse(loaded[1].closed)
+    }
+
+    @Test fun `changing the temperature does not reload`() {
+        val d = deps(); install()
+        val v = vm(d)
+        v.newThread()
+        v.send("one")
+        v.saveSettings(v.state.value.settings.copy(temperature = 1.3), "")
+        v.send("two")
+        assertEquals(1, loaded.size)
+        assertFalse(loaded[0].closed)
+    }
+
+    @Test fun `the temperature of each reply reaches the model`() {
+        val temps = mutableListOf<Float>()
+        val d0 = deps(); install()
+        val d = AppDeps(
+            threads = d0.threads, settings = d0.settings, secrets = d0.secrets, store = d0.store, gpuGuard = d0.gpuGuard,
+            loadModel = { _, _, _ ->
+                object : LoadedModel, ModelClient by ScriptedModel(listOf(Message.assistant("a"), Message.assistant("b"))) {
+                    override fun client(temperature: Float): ModelClient { temps += temperature; return this }
+                    override fun close() {}
+                }
+            },
+        )
+        val v = vm(d)
+        v.newThread()
+        v.send("one")
+        v.saveSettings(v.state.value.settings.copy(temperature = 1.5), "")
+        v.send("two")
+        assertEquals(listOf(0.7f, 1.5f), temps)
+    }
+
+    @Test fun `replies in two threads run one after the other with one model`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        var running = 0; var maxRunning = 0
+        val slow = object : ModelClient {
+            override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, options: GenOptions, onReasoning: (String) -> Unit, onText: (String) -> Unit): ModelReply {
+                running++; maxRunning = maxOf(maxRunning, running)
+                try { gate.await() } finally { running-- }
+                return ModelReply(Message.assistant("done"))
+            }
+        }
+        val d = deps(model = { slow }); install()
+        val v = vm(d)
+        v.newThread(); val first = v.state.value.chat!!.threadId
+        v.send("a")
+        v.closeChat()
+        v.newThread(); val second = v.state.value.chat!!.threadId
+        v.send("b")
+        assertEquals(ThreadStatus.Running, v.state.value.threadStatus[first])
+        assertEquals(1, running)
+        gate.complete(Unit)
+        assertEquals(1, maxRunning)
+        assertEquals(1, loaded.size)
+        assertEquals(RunState.Idle, threads.meta(first)!!.runState)
+        assertEquals(RunState.Idle, threads.meta(second)!!.runState)
+    }
+
+    @Test fun `a reply waiting for the model can be stopped`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val blocking = object : ModelClient {
+            override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, options: GenOptions, onReasoning: (String) -> Unit, onText: (String) -> Unit): ModelReply {
+                gate.await(); return ModelReply(Message.assistant("x"))
+            }
+        }
+        val d = deps(model = { blocking }); install()
+        val v = vm(d)
+        v.newThread(); v.send("a"); v.closeChat()
+        v.newThread(); val second = v.state.value.chat!!.threadId
+        v.send("b")
+        v.stop()
+        assertEquals(RunState.Stopped, threads.meta(second)!!.runState)
+        assertFalse(v.state.value.running)
+        gate.complete(Unit)
+        assertEquals(1, loaded.size)
+    }
+
+    @Test fun `an idle model is unloaded after five minutes`() {
+        val d = deps(); install()
+        val v = vm(d)
+        v.newThread()
+        v.send("hi")
+        dispatcher.scheduler.advanceTimeBy(299_000)
+        assertFalse(loaded.single().closed)
+        dispatcher.scheduler.advanceTimeBy(2_000)
+        assertTrue(loaded.single().closed)
+        v.send("again")
+        assertEquals(2, loaded.size)
+    }
+
+    @Test fun `using the model again restarts the idle timer`() {
+        val d = deps(); install()
+        val v = vm(d)
+        v.newThread()
+        v.send("hi")
+        dispatcher.scheduler.advanceTimeBy(200_000)
+        v.send("again")
+        dispatcher.scheduler.advanceTimeBy(200_000)
+        assertFalse(loaded.single().closed)
+        dispatcher.scheduler.advanceTimeBy(101_000)
+        assertTrue(loaded.single().closed)
+    }
+
+    @Test fun `deleting the loaded model closes it`() {
+        val d = deps(); install()
+        val v = vm(d)
+        v.newThread()
+        v.send("hi")
+        v.deleteModel("m.gguf")
+        assertTrue(loaded.single().closed)
+    }
+
+    @Test fun `deleting another model leaves the loaded one`() {
+        val d = deps(); install(); install("other.gguf")
+        val v = vm(d)
+        v.newThread()
+        v.send("hi")
+        v.deleteModel("other.gguf")
+        assertFalse(loaded.single().closed)
+    }
+
+    @Test fun `the GPU guard is not armed while a loaded model sits idle`() {
+        val d = deps(); install()
+        val v = vm(d)
+        v.newThread()
+        v.send("hi")
+        assertEquals(listOf(true), gpuRequests)
+        assertFalse(guard.wasInterrupted())
+        v.send("again")
+        assertFalse(guard.wasInterrupted())
+    }
+
+    @Test fun `memory pressure closes an idle model`() {
+        val trim = mutableListOf<(Int) -> Unit>()
+        val d0 = deps(); install()
+        val d = AppDeps(
+            threads = d0.threads, settings = d0.settings, secrets = d0.secrets, store = d0.store, gpuGuard = d0.gpuGuard,
+            loadModel = d0.loadModel, onTrimMemory = { trim += it; { } },
+        )
+        val v = vm(d)
+        v.newThread()
+        v.send("hi")
+        trim.single()(20) // TRIM_MEMORY_UI_HIDDEN: not yet
+        assertFalse(loaded.single().closed)
+        trim.single()(40)
+        assertTrue(loaded.single().closed)
+    }
+
+    @Test fun `memory pressure during a reply closes the model right after it`() = runTest {
+        val trim = mutableListOf<(Int) -> Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val blocking = object : ModelClient {
+            override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, options: GenOptions, onReasoning: (String) -> Unit, onText: (String) -> Unit): ModelReply {
+                gate.await(); return ModelReply(Message.assistant("x"))
+            }
+        }
+        val d0 = deps(model = { blocking }); install()
+        val d = AppDeps(
+            threads = d0.threads, settings = d0.settings, secrets = d0.secrets, store = d0.store, gpuGuard = d0.gpuGuard,
+            loadModel = d0.loadModel, onTrimMemory = { trim += it; { } },
+        )
+        val v = vm(d)
+        v.newThread()
+        v.send("hi")
+        trim.single()(80)
+        assertFalse("still in use", loaded.single().closed)
+        gate.complete(Unit)
+        assertTrue(loaded.single().closed)
+    }
+
+    @Test fun `a second reply says it reused the model`() {
+        val d0 = deps(); install()
+        val log = com.barelyhuman.kamal.data.AppLog(File(tmp.root, "app.log"))
+        val d = AppDeps(threads = d0.threads, settings = d0.settings, secrets = d0.secrets, store = d0.store, gpuGuard = d0.gpuGuard, loadModel = d0.loadModel, log = log)
+        val v = vm(d)
+        v.newThread()
+        v.send("one"); v.send("two")
+        val text = v.logText("h")
+        assertTrue(text, text.contains("kept loaded"))
+        assertTrue(text, text.contains("reused loaded model"))
+    }
+
+    // --- phase and streaming ---
+
+    private fun phaseOf(v: AppViewModel) = v.state.value.chat?.phase
+
+    @Test fun `a reply goes through loading and reading, a later one only reading`() {
+        val seen = mutableListOf<RunPhase?>()
+        lateinit var v: AppViewModel
+        val base = deps(model = {
+            object : ModelClient {
+                override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, options: GenOptions, onReasoning: (String) -> Unit, onText: (String) -> Unit): ModelReply {
+                    seen += phaseOf(v); return ModelReply(Message.assistant("ok"))
+                }
+            }
+        }); install()
+        val d = AppDeps(
+            threads = base.threads, settings = base.settings, secrets = base.secrets, store = base.store, gpuGuard = base.gpuGuard,
+            loadModel = { f, st, g -> seen += phaseOf(v); base.loadModel(f, st, g) },
+        )
+        v = vm(d)
+        v.newThread()
+        v.send("one")
+        assertEquals(listOf(RunPhase.Loading, RunPhase.Reading), seen)
+        assertNull(phaseOf(v))
+        seen.clear()
+        v.send("two")
+        assertEquals(listOf<RunPhase?>(RunPhase.Reading), seen)
+    }
+
+    @Test fun `writing shows a live speed, a tool shows its word, and the phase clears at the end`() {
+        val seen = mutableListOf<Pair<String, RunPhase?>>()
+        lateinit var v: AppViewModel
+        val model = object : ModelClient {
+            var calls = 0
+            override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, options: GenOptions, onReasoning: (String) -> Unit, onText: (String) -> Unit): ModelReply {
+                seen += "chat" to phaseOf(v)
+                if (calls++ == 0) return ModelReply(callMessage(toolCall("web_search", "query" to "x")))
+                for (i in 1..6) { now += 250; onText("w$i ") }
+                seen += "written" to phaseOf(v)
+                return ModelReply(Message.assistant("w1 w2 w3 w4 w5 w6 "))
+            }
+        }
+        val search = object : com.barelyhuman.kamal.assistant.Tool {
+            override val name = "web_search"
+            override val description = "d"
+            override val params = emptyList<com.barelyhuman.kamal.assistant.Param>()
+            override val readOnly = true
+            override suspend fun execute(args: com.barelyhuman.kamal.assistant.Args): com.barelyhuman.kamal.assistant.ToolResult {
+                seen += "tool" to phaseOf(v); return com.barelyhuman.kamal.assistant.ToolResult("results")
+            }
+        }
+        val base = deps(model = { model }); install()
+        val d = AppDeps(
+            threads = base.threads, settings = base.settings, secrets = base.secrets, store = base.store, gpuGuard = base.gpuGuard,
+            loadModel = base.loadModel, tools = { listOf(search) },
+        )
+        v = vm(d)
+        v.newThread()
+        v.send("hi")
+        assertEquals(RunPhase.Reading, seen[0].second)
+        assertEquals(RunPhase.Tool("web_search"), seen.first { it.first == "tool" }.second)
+        assertEquals("Reading again after the tool", RunPhase.Reading, seen.filter { it.first == "chat" }[1].second)
+        val writing = seen.first { it.first == "written" }.second as RunPhase.Writing
+        assertEquals(4.0, writing.tokPerSec!!, 0.2) // one piece per 250 ms
+        assertNull(phaseOf(v))
+    }
+
+    @Test fun `reopening a thread whose reply is running shows its phase`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val blocking = object : ModelClient {
+            override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, options: GenOptions, onReasoning: (String) -> Unit, onText: (String) -> Unit): ModelReply {
+                onText("a"); gate.await(); return ModelReply(Message.assistant("a"))
+            }
+        }
+        val d = deps(model = { blocking }); install()
+        val v = vm(d)
+        v.newThread()
+        val id = v.state.value.chat!!.threadId
+        v.send("go")
+        v.closeChat()
+        assertNull(v.state.value.chat)
+        v.openThread(id)
+        assertTrue(v.state.value.chat!!.phase is RunPhase.Writing)
+        gate.complete(Unit)
+        assertNull(v.state.value.chat!!.phase)
+    }
+
+    @Test fun `phase words`() {
+        assertEquals("Searching", RunPhase.Tool("web_search").label())
+        assertEquals("Reading a page", RunPhase.Tool("web_fetch").label())
+        assertEquals("Saving note", RunPhase.Tool("remember").label())
+        assertEquals("Saving note", RunPhase.Tool("forget").label())
+        assertEquals("Writing 6.1 tok/s", RunPhase.Writing(6.1).label())
+        assertEquals("Writing", RunPhase.Writing(null).label())
+        assertEquals("Writing", RunPhase.Writing(6.1).spoken())
+    }
+
+    @Test fun `a burst of streamed pieces is published rarely and ends exact`() = runTest {
+        var emissions = 0
+        val model = object : ModelClient {
+            override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, options: GenOptions, onReasoning: (String) -> Unit, onText: (String) -> Unit): ModelReply {
+                for (i in 1..100) { now += 1; onText("p$i ") }
+                return ModelReply(Message.assistant((1..100).joinToString("") { "p$it " }))
+            }
+        }
+        val d = deps(model = { model }); install()
+        val v = vm(d)
+        v.newThread()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { v.state.collect { emissions++ } }
+        val before = emissions
+        v.send("go")
+        val during = emissions - before
+        assertTrue("$during emissions for 100 pieces", during < 25)
+        assertEquals((1..100).joinToString("") { "p$it " }, (v.state.value.chat!!.items.last() as ChatItem.Assistant).text)
+    }
+
+    @Test fun `the last piece of a burst still shows up on its own`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val model = object : ModelClient {
+            override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, options: GenOptions, onReasoning: (String) -> Unit, onText: (String) -> Unit): ModelReply {
+                now += 1; onText("a"); now += 1; onText("b"); gate.await(); return ModelReply(Message.assistant("ab"))
+            }
+        }
+        val d = deps(model = { model }); install()
+        val v = vm(d)
+        v.newThread()
+        v.send("go")
+        dispatcher.scheduler.advanceTimeBy(60)
+        assertEquals("ab", (v.state.value.chat!!.items.last() as ChatItem.Assistant).text)
+        gate.complete(Unit)
     }
 }

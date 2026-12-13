@@ -12,6 +12,35 @@ enum class Screen { Threads, Chat, Settings, Models }
 /** What a thread in the list needs the person to know. Threads with nothing to flag are absent from the map. */
 enum class ThreadStatus { Running, NewReply, Failed, Stopped, Interrupted }
 
+/** What a running reply is doing right now; shown in the chat header while it runs. */
+sealed interface RunPhase {
+    /** The model is being read from storage into memory (not shown when it is already loaded). */
+    data object Loading : RunPhase
+    /** The model is reading the conversation (the prompt) before it writes. */
+    data object Reading : RunPhase
+    /** Text is coming. [tokPerSec] is a live estimate from pieces received, null until there are enough to tell. */
+    data class Writing(val tokPerSec: Double?) : RunPhase
+    data class Tool(val name: String) : RunPhase
+}
+
+/** The word for a phase, e.g. "Writing 6.1 tok/s". */
+fun RunPhase.label(): String = when (this) {
+    RunPhase.Loading -> "Loading"
+    RunPhase.Reading -> "Reading"
+    is RunPhase.Writing -> if (tokPerSec != null) "Writing ${"%.1f".format(java.util.Locale.US, tokPerSec)} tok/s" else "Writing"
+    is RunPhase.Tool -> toolPhaseWord(name)
+}
+
+/** The label without the changing number, so a screen reader announces a phase once, not every update. */
+fun RunPhase.spoken(): String = if (this is RunPhase.Writing) "Writing" else label()
+
+fun toolPhaseWord(name: String): String = when (name) {
+    "web_search" -> "Searching"
+    "web_fetch" -> "Reading a page"
+    "remember", "forget" -> "Saving note"
+    else -> "Using $name"
+}
+
 data class ChatState(
     val threadId: String,
     val title: String,
@@ -21,6 +50,8 @@ data class ChatState(
     val notes: String,
     /** Speed of the last reply, e.g. "6.2 tok/s". */
     val speed: String? = null,
+    /** What the running reply is doing; null when nothing runs. */
+    val phase: RunPhase? = null,
 )
 
 /** A model download in progress, or one that failed (kept on screen with its [error] until retried or dismissed). */
