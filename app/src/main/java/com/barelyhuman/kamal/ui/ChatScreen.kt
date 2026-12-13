@@ -1,7 +1,22 @@
 package com.barelyhuman.kamal.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -75,26 +90,44 @@ fun ChatScreen(state: UiState, actions: AppActions) {
     BackHandler(enabled = showNotes) { showNotes = false }
     BackHandler(enabled = pickingModel) { pickingModel = false }
     val listState = rememberLazyListState()
-    val rows = groupItems(chat.items)
+    // Rebuilt only when the items change, not on every recomposition of a streaming chat.
+    val rows = remember(chat.items) { groupItems(chat.items) }
     // §7: an empty chat starts with the composer focused (and so expanded).
     val composerFocus = remember { FocusRequester() }
     LaunchedEffect(chat.threadId) { if (chat.items.isEmpty()) runCatching { composerFocus.requestFocus() } }
 
-    val lastLength = (chat.items.lastOrNull() as? ChatItem.Assistant)?.text?.length
-    LaunchedEffect(chat.items.size, lastLength, state.error) {
-        // The last row: the error row if there is one, else the last message or tool group.
-        val last = rows.size - 1 + (if (state.error != null) 1 else 0)
-        if (rows.isNotEmpty() && last >= 0) listState.scrollToItem(last)
+    // The list is bottom-anchored (reverseLayout): index 0 is the newest row, so a row that grows stays pinned to
+    // the bottom edge and a long reply never grows off-screen. What is left is following new rows.
+    val atBottom by remember { derivedStateOf { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset <= 2 } }
+    val newestKey: Any = if (state.error != null) ERROR_KEY else rows.lastOrNull()?.id ?: EMPTY_KEY
+    // Whether the person was at the bottom when the newest row appeared (read before the new layout shifts anything).
+    val wasAtBottom = remember(newestKey) { atBottom }
+    val forceBottom = remember { booleanArrayOf(false) }
+    LaunchedEffect(newestKey) {
+        if (wasAtBottom || forceBottom[0]) listState.scrollToItem(0)
+        forceBottom[0] = false
     }
+    LaunchedEffect(chat.threadId) { listState.scrollToItem(0) }
+    val scope = rememberCoroutineScope()
 
     val subtitle = buildString {
-        append(modelLabel(chat.model))
-        if (state.running) append(" · replying") else chat.speed?.let { append(" · $it") }
+        val phase = chat.phase
+        if (state.running) {
+            // The step first, then the model: the step is what changes.
+            append(phase?.label() ?: "Replying")
+            append(" · ")
+            append(modelLabel(chat.model))
+        } else {
+            append(modelLabel(chat.model))
+            chat.speed?.let { append(" · $it") }
+        }
     }
+    // Spoken without the changing number, so TalkBack announces a step once, not on every speed update.
+    val spoken = if (state.running) "${chat.phase?.spoken() ?: "Replying"}, ${modelLabel(chat.model)}" else subtitle
 
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Column(Modifier.fillMaxSize()) {
-            ChatHeader(chat.title, subtitle, onBack = actions::closeChat, optionsOpen = menuOpen, onOptions = { menuOpen = true }) {
+            ChatHeader(chat.title, subtitle, spoken, onBack = actions::closeChat, optionsOpen = menuOpen, onOptions = { menuOpen = true }) {
                 ChatOptionsMenu(
                     expanded = menuOpen,
                     onDismiss = { menuOpen = false },
@@ -112,33 +145,44 @@ fun ChatScreen(state: UiState, actions: AppActions) {
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
                 )
             }
-            LazyColumn(
-                Modifier.weight(1f).fillMaxWidth(),
-                state = listState,
-                contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                if (chat.items.isEmpty()) {
-                    item {
-                        Text(EMPTY_CHAT, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                items(rows, key = { it.id }) { row ->
-                    when (row) {
-                        is ChatRow.ToolGroup -> ToolLines(row)
-                        is ChatRow.Message -> when (val item = row.item) {
-                            is ChatItem.User -> Bubble(item.text, mine = true)
-                            is ChatItem.Assistant -> Bubble(item.text, mine = false)
-                            is ChatItem.ToolCall -> ToolLines(ChatRow.ToolGroup(listOf(item))) // groupItems never does this
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                if (chat.items.isEmpty() && state.error == null) {
+                    Text(
+                        EMPTY_CHAT, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 12.dp),
+                    )
+                } else {
+                    LazyColumn(
+                        Modifier.fillMaxSize().testTag("messages"),
+                        state = listState,
+                        reverseLayout = true,
+                        contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        // Newest first: the error row, then the rows from the end of the conversation backwards.
+                        state.error?.let { err -> item(key = ERROR_KEY) { ErrorRow(err) } }
+                        items(rows.asReversed(), key = { it.id }) { row ->
+                            when (row) {
+                                is ChatRow.ToolGroup -> ToolLines(row)
+                                is ChatRow.Message -> when (val item = row.item) {
+                                    is ChatItem.User -> Bubble(item.text, mine = true)
+                                    is ChatItem.Assistant -> Bubble(item.text, mine = false)
+                                    is ChatItem.ToolCall -> ToolLines(ChatRow.ToolGroup(listOf(item))) // groupItems never does this
+                                }
+                            }
                         }
                     }
                 }
-                state.error?.let { err -> item { ErrorRow(err) } }
+                JumpToLatest(
+                    visible = !atBottom,
+                    onClick = { scope.launch { listState.animateScrollToItem(0) } },
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp),
+                )
             }
             Composer(
                 value = input,
                 onValueChange = { input = it },
-                onSend = { actions.send(input); input = "" },
+                onSend = { forceBottom[0] = true; actions.send(input); input = "" },
                 onStop = actions::stop,
                 running = state.running,
                 locked = false,
@@ -199,7 +243,7 @@ fun ChatScreen(state: UiState, actions: AppActions) {
 /** §6.1 chat header: back, title over "{model} · {workspace}", and the options button that anchors [menu]. */
 @Composable
 private fun ChatHeader(
-    title: String, subtitle: String, onBack: () -> Unit, optionsOpen: Boolean, onOptions: () -> Unit,
+    title: String, subtitle: String, spoken: String, onBack: () -> Unit, optionsOpen: Boolean, onOptions: () -> Unit,
     menu: @Composable () -> Unit,
 ) {
     val ink = MaterialTheme.colorScheme.onBackground
@@ -216,7 +260,13 @@ private fun ChatHeader(
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleMedium, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.size(1.dp))
-            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"), // digits of equal width: the speed does not jiggle
+                color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                // Polite, and only the spoken text changes on a new step (not on every tok/s update).
+                modifier = Modifier.semantics { contentDescription = spoken; liveRegion = LiveRegionMode.Polite },
+            )
         }
         Box {
             IconButton(
@@ -229,6 +279,30 @@ private fun ChatHeader(
                 Icon(Icons.Rounded.MoreHoriz, contentDescription = "Thread options", tint = if (optionsOpen) ink else muted, modifier = Modifier.size(22.dp))
             }
             menu()
+        }
+    }
+}
+
+private const val ERROR_KEY = "error"
+private const val EMPTY_KEY = "empty"
+
+/** Takes the list back to the newest message. 40dp circle, 48dp touch target, faded in and out. */
+@Composable
+internal fun JumpToLatest(visible: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    AnimatedVisibility(visible = visible, enter = fadeIn(tween(150)), exit = fadeOut(tween(150)), modifier = modifier) {
+        Box(
+            Modifier.size(48.dp).clickable(onClickLabel = null, role = Role.Button, onClick = onClick)
+                .semantics { contentDescription = "Jump to latest" },
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier.size(40.dp)
+                    .background(MaterialTheme.kamal.raised, CircleShape)
+                    .border(1.dp, MaterialTheme.kamal.hairline, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
+            }
         }
     }
 }

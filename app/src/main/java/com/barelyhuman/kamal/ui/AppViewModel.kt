@@ -1,6 +1,7 @@
 package com.barelyhuman.kamal.ui
 
 import android.app.ActivityManager
+import android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -57,14 +58,18 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
-/** A model loaded into memory for the length of one reply. Closing it frees the memory. */
+/** A model loaded into memory, kept between replies (see EngineHolder). Closing it frees the memory. */
 interface LoadedModel : ModelClient, AutoCloseable {
+    /** The client for one reply. Temperature is per reply and never needs a reload; the default ignores it. */
+    fun client(temperature: Float): ModelClient = this
+
     /** What the engine said about where the model went (devices found, layers on the GPU). For the log. */
     val backend: String get() = ""
 }
@@ -91,6 +96,8 @@ class AppDeps(
     /** Lines about cloud machines the old version created (see LegacyMachines), empty once dismissed. */
     val legacyMachines: () -> List<String> = { emptyList() },
     val dismissLegacyMachines: () -> Unit = {},
+    /** Registers a listener for the system running short of memory (level as in ComponentCallbacks2); returns how to unregister. */
+    val onTrimMemory: ((level: Int) -> Unit) -> (() -> Unit) = { { } },
 ) {
     companion object {
         fun production(context: Context): AppDeps {
@@ -112,6 +119,7 @@ class AppDeps(
                     val client = LlamaModelClient(engine, temperature = s.temperature.toFloat())
                     object : LoadedModel, ModelClient by client {
                         override val backend: String get() = engine.backendLog
+                        override fun client(temperature: Float): ModelClient = LlamaModelClient(engine, temperature = temperature)
                         override fun close() = engine.close()
                     }
                 },
@@ -126,6 +134,15 @@ class AppDeps(
                 log = log,
                 legacyMachines = { LegacyMachines.read(context) },
                 dismissLegacyMachines = { LegacyMachines.dismiss(context) },
+                onTrimMemory = { listener ->
+                    val callbacks = object : android.content.ComponentCallbacks2 {
+                        override fun onTrimMemory(level: Int) = listener(level)
+                        override fun onLowMemory() = listener(android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+                        override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {}
+                    }
+                    app.registerComponentCallbacks(callbacks)
+                    ({ app.unregisterComponentCallbacks(callbacks) })
+                },
             )
         }
     }
@@ -133,12 +150,16 @@ class AppDeps(
 
 const val HF_TOKEN_SECRET = "hf-token"
 const val MAX_TITLE = 80
+private const val PUBLISH_EVERY_MS = 50L
 private const val DEFAULT_TITLE = "New thread"
 
 class AppViewModel(
     private val deps: AppDeps,
     private val runDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /** Milliseconds, monotonic. Injected so tests can drive the streaming throttle and the writing speed. */
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
+    idleUnloadMs: Long = EngineHolder.IDLE_UNLOAD_MS,
 ) : ViewModel(), AppActions {
     private val ids = AtomicLong()
     private val _state = MutableStateFlow(initialState())
@@ -152,6 +173,10 @@ class AppViewModel(
         /** The thread's live chat items; the open chat mirrors them, and reopening the thread starts from them. */
         @Volatile var items: List<ChatItem> = emptyList()
         @Volatile var failure: String? = null
+        @Volatile var phase: RunPhase? = null
+        /** Text pieces of the current model call and when the first came, for the live speed. */
+        var pieces = 0
+        var firstPieceMs = 0L
     }
     private val runs = ConcurrentHashMap<String, ThreadRun>()
     private val downloadJobs = ConcurrentHashMap<String, Job>()
@@ -161,6 +186,22 @@ class AppViewModel(
     @Volatile private var activeThread: String? = null
 
     private fun log(tag: String, message: String) { deps.log?.add(tag, message) }
+
+    /** The loaded model, kept between replies. */
+    private val engine = EngineHolder(
+        scope = viewModelScope,
+        ioDispatcher = ioDispatcher,
+        guard = deps.gpuGuard,
+        loader = deps.loadModel,
+        log = ::log,
+        logError = { tag, msg, e -> deps.log?.error(tag, msg, e) },
+        idleMs = idleUnloadMs,
+    )
+    private val stopTrimListener = deps.onTrimMemory { level ->
+        if (level >= TRIM_MEMORY_BACKGROUND) engine.trimMemory()
+    }
+    private var lastPublishMs = Long.MIN_VALUE / 2
+    private var trailing: Job? = null
 
     /** Runs when the app is being closed, just before its process is killed: record what was stopped. */
     private val stopForKill: () -> Unit = {
@@ -178,6 +219,8 @@ class AppViewModel(
 
     override fun onCleared() {
         KillSwitch.unregister(stopForKill)
+        stopTrimListener()
+        engine.shutdown()
     }
 
     private fun initialState(): UiState {
@@ -259,7 +302,7 @@ class AppViewModel(
         _state.update {
             it.copy(
                 screen = Screen.Chat,
-                chat = ChatState(meta.id, meta.title, meta.model, items, deps.threads.memory(meta.id).read()),
+                chat = ChatState(meta.id, meta.title, meta.model, items, deps.threads.memory(meta.id).read(), phase = run?.phase),
                 error = run?.failure ?: meta.lastError?.takeIf { meta.runState == RunState.Failed },
                 installed = deps.store.list(),
             )
@@ -316,61 +359,30 @@ class AppViewModel(
 
         val settings = s.settings
         val memory = deps.threads.memory(id)
+        val transcript = history // this thread's; the open thread can change while the reply waits for the model
         launchRun(id, run) {
             val file = deps.store.file(chat.model)
             if (file == null) {
                 fail(id, run, "This thread's model is not on the phone. Pick another one with the model name above the message box.")
                 return@launchRun
             }
-            val loadStart = System.nanoTime()
-            var gpu = settings.useGpu
-            val model = try {
-                loadWithFallback(file, settings, gpu).also { gpu = it.second }.first
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                deps.log?.error("model", "loading ${file.name} failed", e)
-                deps.gpuGuard.disarm()
-                fail(id, run, "Could not load the model: ${describe(e)}")
-                return@launchRun
-            }
-            log("model", "loaded ${file.name} (${humanSize(file.length())}, context ${settings.numCtx}, ${settings.threads} threads, ${if (gpu) "GPU" else "CPU"}) in ${secs((System.nanoTime() - loadStart) / 1_000_000)}")
-            model.backend.lines().filter { it.isNotBlank() }.take(12).forEach { log("backend", it.trim()) }
-            model.use {
-                val prompt = { DefaultPrompt.build(memory.read(), settings.systemPrompt) }
-                val loop = AgentLoop(
-                    model = it,
-                    tools = ToolRegistry(deps.tools(memory)),
-                    permissions = PermissionPolicy(Approver.AllowAll),
-                    config = AgentConfig(systemPrompt = prompt(), systemPromptProvider = prompt, contextCharBudget = settings.contextCharBudget()),
-                )
-                try {
-                    loop.run(history) { event -> onEvent(id, event) }
-                } finally {
-                    // Reached after a normal end, an error or a Stop; not after a crash or a kill, which is the point.
-                    deps.gpuGuard.disarm()
-                }
-            }
-        }
-    }
-
-    /**
-     * Loads on the GPU if asked to, and on the CPU if that fails (no usable GPU driver, not enough memory for the GPU
-     * copy). Returns the model and whether it ended up on the GPU. While the GPU is in use the guard is armed.
-     */
-    private suspend fun loadWithFallback(file: File, settings: AppSettings, wantGpu: Boolean): Pair<LoadedModel, Boolean> {
-        if (wantGpu) {
-            deps.gpuGuard.arm()
             try {
-                return withContext(ioDispatcher) { deps.loadModel(file, settings, true) } to true
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                deps.gpuGuard.disarm()
-                deps.log?.error("model", "loading ${file.name} on the GPU failed; using the CPU", e)
+                engine.withModel(file, settings, onLoading = { setPhase(id, run, RunPhase.Loading) }) { model ->
+                    setPhase(id, run, RunPhase.Reading)
+                    val prompt = { DefaultPrompt.build(memory.read(), settings.systemPrompt) }
+                    val loop = AgentLoop(
+                        // Temperature is applied per reply: changing it never reloads the model.
+                        model = model.client(settings.temperature.toFloat()),
+                        tools = ToolRegistry(deps.tools(memory)),
+                        permissions = PermissionPolicy(Approver.AllowAll),
+                        config = AgentConfig(systemPrompt = prompt(), systemPromptProvider = prompt, contextCharBudget = settings.contextCharBudget()),
+                    )
+                    loop.run(transcript) { event -> onEvent(id, event) }
+                }
+            } catch (e: ModelLoadException) {
+                fail(id, run, "Could not load the model: ${describe(e.cause ?: e)}")
             }
         }
-        return withContext(ioDispatcher) { deps.loadModel(file, settings, false) } to false
     }
 
     private fun fail(id: String, run: ThreadRun, message: String) {
@@ -392,7 +404,9 @@ class AppViewModel(
                 run.failure = describe(e)
                 if (activeThread == id) _state.update { it.copy(error = run.failure) }
             } finally {
+                run.phase = null
                 runs.remove(id)
+                if (activeThread == id) updateChat { if (it.threadId == id) it.copy(items = run.items, phase = null) else it }
                 val seen = activeThread == id // looking at it now, so a finished reply is not "new"
                 val result = when {
                     cancelled -> RunState.Stopped
@@ -430,29 +444,65 @@ class AppViewModel(
 
     private fun updateChat(f: (ChatState) -> ChatState) = _state.update { st -> st.copy(chat = st.chat?.let(f)) }
 
+    /** Shows the thread's live items and phase in the open chat. Streaming text is throttled; everything else passes [force]. */
+    private fun syncChat(threadId: String, run: ThreadRun, force: Boolean) {
+        if (threadId != activeThread) return
+        val now = clock()
+        if (!force && now - lastPublishMs < PUBLISH_EVERY_MS) {
+            // Dropped for now, but the last piece of a burst must not wait for the next event to show up.
+            if (trailing?.isActive != true) {
+                trailing = viewModelScope.launch(runDispatcher) {
+                    delay(PUBLISH_EVERY_MS)
+                    syncChat(threadId, run, force = true)
+                }
+            }
+            return
+        }
+        lastPublishMs = now
+        updateChat { if (it.threadId == threadId) it.copy(items = run.items, phase = run.phase) else it }
+    }
+
+    private fun setPhase(threadId: String, run: ThreadRun, phase: RunPhase?) {
+        if (run.phase == phase) return
+        run.phase = phase
+        syncChat(threadId, run, force = true)
+    }
+
     private fun onEvent(threadId: String, e: AgentEvent) {
         val run = runs[threadId] ?: ThreadRun() // already removed (deleted thread): events still must not touch another chat
-        /** Changes the thread's live items, and the open chat too if this is the thread being looked at. */
-        fun items(f: (List<ChatItem>) -> List<ChatItem>) {
-            run.items = f(run.items)
-            if (threadId == activeThread) updateChat { it.copy(items = run.items) }
-        }
+        fun items(f: (List<ChatItem>) -> List<ChatItem>) { run.items = f(run.items) }
         when (e) {
-            is AgentEvent.TextDelta -> items { list ->
-                val last = list.lastOrNull()
-                if (last is ChatItem.Assistant && run.streaming) {
-                    list.dropLast(1) + last.copy(text = last.text + e.text)
-                } else {
-                    run.streaming = true
-                    list + ChatItem.Assistant(ids.incrementAndGet(), e.text)
+            is AgentEvent.TextDelta -> {
+                items { list ->
+                    val last = list.lastOrNull()
+                    if (last is ChatItem.Assistant && run.streaming) {
+                        list.dropLast(1) + last.copy(text = last.text + e.text)
+                    } else {
+                        run.streaming = true
+                        list + ChatItem.Assistant(ids.incrementAndGet(), e.text)
+                    }
                 }
+                val now = clock()
+                if (run.pieces == 0) run.firstPieceMs = now
+                run.pieces++
+                val elapsed = now - run.firstPieceMs
+                // Pieces are roughly tokens. Say nothing until there is enough to measure.
+                val rate = if (run.pieces >= 4 && elapsed >= 300) (run.pieces - 1) * 1000.0 / elapsed else null
+                val phase = RunPhase.Writing(rate?.let { Math.round(it * 10) / 10.0 })
+                if (run.phase != phase) { run.phase = phase }
+                // The first piece of a call shows at once (the phase changes with it); the rest are throttled.
+                syncChat(threadId, run, force = run.pieces == 1)
             }
             is AgentEvent.MessageAdded -> {
                 persist(threadId, e.message)
                 if (e.message.role == "assistant") finalizeAssistant(run, ::items, e.message.content)
+                run.pieces = 0
+                syncChat(threadId, run, force = true)
             }
-            is AgentEvent.ToolStarted -> items {
-                it + ChatItem.ToolCall(ids.incrementAndGet(), e.name, summarizeArgs(e.args), ToolStatus.Running)
+            is AgentEvent.ToolStarted -> {
+                items { it + ChatItem.ToolCall(ids.incrementAndGet(), e.name, summarizeArgs(e.args), ToolStatus.Running) }
+                run.phase = RunPhase.Tool(e.name)
+                syncChat(threadId, run, force = true)
             }
             is AgentEvent.ToolFinished -> {
                 items { list ->
@@ -465,9 +515,13 @@ class AppViewModel(
                         list + ChatItem.ToolCall(ids.incrementAndGet(), e.name, "", status, e.result.output)
                     }
                 }
+                // The model reads the tool's answer next.
+                run.phase = RunPhase.Reading
+                run.pieces = 0
                 if ((e.name == "remember" || e.name == "forget") && threadId == activeThread) {
                     updateChat { it.copy(notes = deps.threads.memory(threadId).read()) }
                 }
+                syncChat(threadId, run, force = true)
             }
             is AgentEvent.Usage -> {
                 val tokens = e.completionTokens
@@ -485,7 +539,9 @@ class AppViewModel(
                     FinishReason.MODEL_ERROR -> e.error ?: "The model failed."
                 }
                 run.failure = msg
+                run.phase = null
                 if (msg != null && threadId == activeThread) _state.update { it.copy(error = msg) }
+                syncChat(threadId, run, force = true)
             }
         }
     }
@@ -514,6 +570,7 @@ class AppViewModel(
         val clean = settings.coerced()
         clean.validationError()?.let { msg -> _state.update { it.copy(settingsMessage = msg) }; return }
         deps.settings.save(clean)
+        engine.unloadIfSettingsDiffer(clean)
         deps.secrets.put(HF_TOKEN_SECRET, hfToken.trim())
         _state.update { it.copy(settings = clean, hfToken = hfToken.trim(), screen = Screen.Threads, settingsMessage = null) }
     }
@@ -611,6 +668,7 @@ class AppViewModel(
     override fun dismissDownloadError(fileName: String) = removeDownload(fileName)
 
     override fun deleteModel(fileName: String) {
+        deps.store.file(fileName)?.let { engine.unloadIfFile(it.path) }
         deps.store.delete(fileName)
         refreshStore()
     }
