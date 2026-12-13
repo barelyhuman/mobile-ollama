@@ -25,6 +25,12 @@ data class Message(
     val content: String = "",
     @SerialName("tool_calls") val toolCalls: List<ToolCall>? = null,
     @SerialName("tool_name") val toolName: String? = null,
+    /** The model's reasoning for this reply. Kept for display only; never sent back to the model. */
+    val reasoning: String? = null,
+    /** How long the model thought before answering. */
+    val thoughtMs: Long? = null,
+    /** The reply was cut off at the token limit. */
+    val truncated: Boolean? = null,
 ) {
     companion object {
         fun system(text: String) = Message("system", text)

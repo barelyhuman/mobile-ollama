@@ -27,11 +27,10 @@ fun memoryTools(memory: Memory): List<Tool> = listOf(Remember(memory), Forget(me
 
 class Remember(private val memory: Memory) : Tool {
     override val name = "remember"
-    override val description =
-        "Save one short, durable fact for this thread (a user preference, name or decision). Not for file contents or temporary details."
+    override val description = "Save a lasting fact about the user."
     // Writes only the thread's private notes, never user files, so it does not need approval.
     override val readOnly = true
-    override val params = listOf(Param("note", ParamType.STRING, "One short fact, one line"))
+    override val params = listOf(Param("note", ParamType.STRING, "One short line"))
 
     override suspend fun execute(args: Args): ToolResult {
         val note = args.string("note").lines().joinToString(" ") { it.trim() }.trim()
@@ -50,9 +49,9 @@ class Remember(private val memory: Memory) : Tool {
 
 class Forget(private val memory: Memory) : Tool {
     override val name = "forget"
-    override val description = "Remove saved notes that contain the given text."
+    override val description = "Delete saved notes containing this text."
     override val readOnly = true
-    override val params = listOf(Param("match", ParamType.STRING, "Text to look for in notes (at least 3 characters)"))
+    override val params = listOf(Param("match", ParamType.STRING))
 
     override suspend fun execute(args: Args): ToolResult {
         val match = args.string("match").trim()

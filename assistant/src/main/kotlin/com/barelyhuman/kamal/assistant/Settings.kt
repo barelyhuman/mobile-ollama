@@ -16,6 +16,8 @@ data class AppSettings(
     val useGpu: Boolean = true,
     /** Replaces the built-in persona when not blank. */
     val systemPrompt: String = "",
+    /** Whether new threads let a thinking model reason first. A thread can override it (see ThreadMeta.think). */
+    val thinkByDefault: Boolean = false,
 ) {
     fun coerced() = copy(
         defaultModel = defaultModel.trim(),
