@@ -35,7 +35,9 @@ import com.barelyhuman.kamal.models.splitPart
 import com.barelyhuman.kamal.models.HfFile
 import com.barelyhuman.kamal.models.HfModel
 import com.barelyhuman.kamal.models.ModelStore
+import com.barelyhuman.kamal.models.Recommended
 import com.barelyhuman.kamal.models.fitFor
+import com.barelyhuman.kamal.models.recommendedFor
 
 /** Downloaded models, and a search of Hugging Face for more. Opening a repository lists its GGUF files. */
 @Composable
@@ -55,7 +57,11 @@ fun ModelsScreen(state: UiState, actions: AppActions) {
 private fun Browse(state: UiState, actions: AppActions) {
     val m = state.models
     var query by rememberSaveable { mutableStateOf(m.query) }
+    val recommended = remember(state.totalRamBytes) { recommendedFor(state.totalRamBytes) }
+    val recommendedNames = remember(recommended) { recommended.map { ModelStore.localName(it.repoId, it.path) }.toSet() }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 48.dp)) {
+        item { SectionLabel("Recommended for this phone", Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) }
+        items(recommended, key = { "rec:" + it.repoId + "/" + it.path }) { pick -> RecommendedRow(pick, state, actions) }
         item { SectionLabel("On this phone", Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) }
         if (state.installed.isEmpty()) {
             item { Muted("Nothing downloaded yet.") }
@@ -73,7 +79,8 @@ private fun Browse(state: UiState, actions: AppActions) {
             }
         }
         // Downloads that are not part of an open repository (still running after it was closed, or failed).
-        items(m.downloads.values.toList(), key = { "d:" + it.fileName }) { d -> DownloadRow(d, actions) }
+        // (The suggested models show theirs in their own rows above.)
+        items(m.downloads.values.filter { it.fileName !in recommendedNames }, key = { "d:" + it.fileName }) { d -> DownloadRow(d, actions) }
 
         val unfinished = state.partials.filter { it.fileName !in m.downloads }
         if (unfinished.isNotEmpty()) {
@@ -106,6 +113,32 @@ private fun Browse(state: UiState, actions: AppActions) {
         m.searchError?.let { err -> item { Muted(err) } }
         items(m.results, key = { "r:" + it.id }) { repo -> RepoRow(repo) { actions.openRepo(repo.id) } }
         if (!m.searching && m.searchError == null && m.results.isEmpty()) item { Muted("No results.") }
+    }
+}
+
+/** A suggested model: name, size and whether it fits, then Download, its progress, or "Downloaded". */
+@Composable
+private fun RecommendedRow(pick: Recommended, state: UiState, actions: AppActions) {
+    val local = ModelStore.localName(pick.repoId, pick.path)
+    val installed = state.installed.any { it.fileName == local }
+    val download = state.models.downloads[local]
+    val fit = fitFor(pick.sizeBytes, state.totalRamBytes)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(pick.label, style = MaterialTheme.typography.titleSmall)
+        val note = listOfNotNull(
+            humanSize(pick.sizeBytes),
+            if (state.totalRamBytes > 0) when (fit) {
+                Fit.Good -> "fits this phone"
+                Fit.Tight -> "may be slow or run out of memory"
+                Fit.TooBig -> "too big for this phone"
+            } else null,
+        ).joinToString(" · ")
+        Text(note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        when {
+            download != null -> DownloadRow(download, actions)
+            installed -> Text("Downloaded", style = MaterialTheme.typography.labelLarge)
+            else -> TextButton(onClick = { actions.downloadRecommended(pick) }) { Text("Download") }
+        }
     }
 }
 

@@ -49,6 +49,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.barelyhuman.kamal.assistant.thread.ThreadMeta
+import com.barelyhuman.kamal.models.ModelStore
+import com.barelyhuman.kamal.models.recommendedFor
 
 @Composable
 fun ThreadListScreen(state: UiState, actions: AppActions) {
@@ -98,6 +100,9 @@ fun ThreadListScreen(state: UiState, actions: AppActions) {
                             }
                         }
                     }
+                }
+                if (state.installed.none { it.kind.isChatModel }) {
+                    item(key = "start") { StartWithBanner(state, actions) }
                 }
                 if (state.legacyMachines.isNotEmpty()) {
                     item(key = "legacy") {
@@ -258,6 +263,31 @@ private fun Banner(content: @Composable () -> Unit) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) { content() }
+}
+
+/** No chat model yet: suggests the best one for this phone, with a one-tap download. */
+@Composable
+private fun StartWithBanner(state: UiState, actions: AppActions) {
+    val pick = remember(state.totalRamBytes) { recommendedFor(state.totalRamBytes).first() }
+    val download = state.models.downloads[ModelStore.localName(pick.repoId, pick.path)]
+    Banner {
+        Text("Start with ${pick.label} · ${humanSize(pick.sizeBytes)}", style = MaterialTheme.typography.labelLarge)
+        if (download != null && download.error == null) {
+            Text("Downloading · ${(download.progress * 100).toInt()}%", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            androidx.compose.material3.LinearProgressIndicator(progress = { download.progress }, modifier = Modifier.fillMaxWidth())
+        } else {
+            download?.error?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                PillButton("Download") {
+                    if (download != null) actions.dismissDownloadError(download.fileName)
+                    actions.downloadRecommended(pick)
+                }
+                TextButton(onClick = actions::openModels, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onBackground)) {
+                    Text("More models")
+                }
+            }
+        }
+    }
 }
 
 /** Secondary button: fill + ink, pill, 48dp tall. */

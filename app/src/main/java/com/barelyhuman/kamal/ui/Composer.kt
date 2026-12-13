@@ -49,6 +49,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
@@ -65,6 +66,9 @@ fun Composer(
     model: String,
     onModelClick: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Whether the next reply thinks first. The pill shows only when [onThinkChange] is given. */
+    think: Boolean = false,
+    onThinkChange: ((Boolean) -> Unit)? = null,
 ) {
     val colors = MaterialTheme.kamal
     val ink = MaterialTheme.colorScheme.onBackground
@@ -177,23 +181,46 @@ fun Composer(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    Modifier
-                        .heightIn(min = 40.dp)
-                        .background(MaterialTheme.colorScheme.background, RoundedCornerShape(20.dp))
-                        .semantics { contentDescription = "Choose model, now $model" }
-                        .clickable(enabled = !locked, role = Role.Button, onClick = onModelClick)
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        model,
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = ink,
-                        maxLines = 1,
-                    )
-                    Icon(Icons.Rounded.ExpandMore, null, tint = muted, modifier = Modifier.size(14.dp))
+                Row(Modifier.weight(1f, fill = false), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier
+                            .weight(1f, fill = false)
+                            .heightIn(min = 40.dp)
+                            .background(MaterialTheme.colorScheme.background, RoundedCornerShape(20.dp))
+                            .semantics { contentDescription = "Choose model, now $model" }
+                            .clickable(enabled = !locked, role = Role.Button, onClick = onModelClick)
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            model,
+                            Modifier.weight(1f, fill = false),
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = ink,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                        Icon(Icons.Rounded.ExpandMore, null, tint = muted, modifier = Modifier.size(14.dp))
+                    }
+                    if (onThinkChange != null) {
+                        Box(
+                            Modifier
+                                .heightIn(min = 40.dp)
+                                .background(if (think) ink else MaterialTheme.colorScheme.background, RoundedCornerShape(20.dp))
+                                .semantics { stateDescription = if (think) "On" else "Off" }
+                                .clickable(enabled = !locked, role = Role.Switch) { onThinkChange(!think) }
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                "Think",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (think) MaterialTheme.colorScheme.background else muted,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                 }
                 trailing()
             }

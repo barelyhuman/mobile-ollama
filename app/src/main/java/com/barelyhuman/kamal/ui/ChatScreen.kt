@@ -166,7 +166,13 @@ fun ChatScreen(state: UiState, actions: AppActions) {
                                 is ChatRow.ToolGroup -> ToolLines(row)
                                 is ChatRow.Message -> when (val item = row.item) {
                                     is ChatItem.User -> Bubble(item.text, mine = true)
-                                    is ChatItem.Assistant -> Bubble(item.text, mine = false)
+                                    is ChatItem.Assistant -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (item.reasoning.isNotBlank()) ThoughtChip(item)
+                                        if (item.text.isNotBlank()) Bubble(item.text, mine = false)
+                                        if (chat.truncated && !state.running && item.id == chat.items.lastOrNull()?.id) {
+                                            CutOffLine(onContinue = { forceBottom[0] = true; actions.continueReply() })
+                                        }
+                                    }
                                     is ChatItem.ToolCall -> ToolLines(ChatRow.ToolGroup(listOf(item))) // groupItems never does this
                                 }
                             }
@@ -188,6 +194,8 @@ fun ChatScreen(state: UiState, actions: AppActions) {
                 locked = false,
                 model = modelLabel(chat.model),
                 onModelClick = { pickingModel = true },
+                think = chat.think,
+                onThinkChange = actions::setThink,
                 modifier = Modifier.focusRequester(composerFocus),
             )
         }

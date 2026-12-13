@@ -17,6 +17,10 @@ interface AppActions {
 
     // Chat
     fun send(text: String) {}
+    /** Asks the model to carry on after a reply that was cut off at the reply limit. Not shown as something the person said. */
+    fun continueReply() {}
+    /** Turns thinking on or off for the open thread. */
+    fun setThink(on: Boolean) {}
     fun stop() {}
     fun clearNotes() {}
     /** Changes the open thread's model; it is saved with the thread and used from the next message. */
@@ -34,6 +38,8 @@ interface AppActions {
     fun openRepo(id: String) {}
     fun closeRepo() {}
     fun download(repoId: String, file: HfFile) {}
+    /** Downloads a suggested model, first asking Hugging Face for its current size and checksum. */
+    fun downloadRecommended(pick: com.barelyhuman.kamal.models.Recommended) {}
     fun cancelDownload(fileName: String) {}
     /** Tries a failed download again; it resumes from what is already on disk. */
     fun retryDownload(fileName: String) {}
