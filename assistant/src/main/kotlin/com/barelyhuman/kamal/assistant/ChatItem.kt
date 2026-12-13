@@ -10,7 +10,13 @@ enum class ToolStatus { Running, Done, Error }
 sealed interface ChatItem {
     val id: Long
     data class User(override val id: Long, val text: String) : ChatItem
-    data class Assistant(override val id: Long, val text: String) : ChatItem
+    data class Assistant(
+        override val id: Long,
+        val text: String,
+        val reasoning: String = "",
+        val thinking: Boolean = false,
+        val thoughtMs: Long? = null,
+    ) : ChatItem
     data class ToolCall(
         override val id: Long,
         val name: String,
@@ -39,9 +45,11 @@ fun rebuildItems(messages: List<Message>, unfinishedAreRunning: Boolean = false,
     val waiting = ArrayDeque<Int>()
     for (m in messages) {
         when (m.role) {
-            "user" -> if (m.content != EMPTY_REPLY_NUDGE) items += ChatItem.User(nextId(), m.content)
+            "user" -> if (m.content != EMPTY_REPLY_NUDGE && m.content != CONTINUE_PROMPT) items += ChatItem.User(nextId(), m.content)
             "assistant" -> {
-                if (m.content.isNotBlank()) items += ChatItem.Assistant(nextId(), m.content)
+                if (m.content.isNotBlank() || !m.reasoning.isNullOrBlank()) {
+                    items += ChatItem.Assistant(nextId(), m.content, m.reasoning.orEmpty(), thinking = false, thoughtMs = m.thoughtMs)
+                }
                 for (call in m.toolCalls.orEmpty()) {
                     items += ChatItem.ToolCall(nextId(), call.function.name, summarizeArgs(call.function.arguments), ToolStatus.Running)
                     waiting += items.lastIndex

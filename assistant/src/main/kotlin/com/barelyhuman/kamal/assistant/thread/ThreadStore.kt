@@ -22,6 +22,8 @@ data class ThreadMeta(
     val unread: Boolean = false,
     /** Why the last run failed, when [runState] is [RunState.Failed]. */
     val lastError: String? = null,
+    /** Per-thread Think switch; null means use the app-wide default. */
+    val think: Boolean? = null,
 )
 
 /** [Running] is only ever true while this process is alive; after a restart it is reported as [Interrupted]. */
@@ -79,6 +81,10 @@ class FileThreadStore(
     @Synchronized fun setModel(id: String, model: String) {
         val meta = meta(id) ?: return
         writeMeta(meta.copy(model = model))
+    }
+
+    @Synchronized fun setThink(id: String, think: Boolean?) {
+        meta(id)?.let { writeMeta(it.copy(think = think)) }
     }
 
     @Synchronized fun setTitle(id: String, title: String) {
