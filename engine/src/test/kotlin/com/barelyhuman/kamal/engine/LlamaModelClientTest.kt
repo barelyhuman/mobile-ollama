@@ -38,16 +38,24 @@ class LlamaModelClientTest {
         var lastMessages = ""
         var lastTools = ""
         var block: CountDownLatch? = null
+        /** How many native chats are running at once, and the most ever seen: the engine must keep this at 1. */
+        val active = java.util.concurrent.atomic.AtomicInteger()
+        val maxActive = java.util.concurrent.atomic.AtomicInteger()
         override fun load(path: String, contextTokens: Int, threads: Int, gpu: Boolean): Long { loaded = Triple(path, contextTokens, threads); this.gpu = gpu; return 7 }
         override fun backendLog() = "offloaded 37/37 layers to GPU"
         override fun chat(handle: Long, messagesJson: String, toolsJson: String, temperature: Float, maxTokens: Int, think: Boolean, onPiece: PieceCallback): String {
             assertEquals(7L, handle)
             lastMessages = messagesJson; lastTools = toolsJson; lastThink = think; lastMaxTokens = maxTokens
             synchronized(chatThreads) { chatThreads += Thread.currentThread() }
-            for ((ch, p) in pieces) if (!onPiece.onPiece(ch, p)) break
-            started?.countDown()
-            block?.await()
-            return reply
+            maxActive.accumulateAndGet(active.incrementAndGet(), ::maxOf)
+            try {
+                for ((ch, p) in pieces) if (!onPiece.onPiece(ch, p)) break
+                started?.countDown()
+                block?.await()
+                return reply
+            } finally {
+                active.decrementAndGet()
+            }
         }
         override fun countTokens(handle: Long, messagesJson: String, toolsJson: String, think: Boolean): Int {
             synchronized(chatThreads) { chatThreads += Thread.currentThread() }
@@ -211,6 +219,10 @@ class LlamaModelClientTest {
         assertEquals(listOf("1"), order.toList())
         api.block!!.countDown()
         t1.join(); t2.join()
-        assertEquals(listOf("1", "1done", "2"), order.toList())
+        // Both ran, the second only after the first, and the native layer never saw two chats at once.
+        // ("1done" is appended on t1 after its chat returns, so it can land before or after "2": not asserted.)
+        assertEquals(listOf("1", "2"), order.filter { it != "1done" })
+        assertTrue(order.contains("1done"))
+        assertEquals(1, api.maxActive.get())
     }
 }
