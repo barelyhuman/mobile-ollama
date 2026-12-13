@@ -78,6 +78,17 @@ jobs:
           echo "versionCode $code"
           ./gradlew assembleRelease -PKAMAL_VERSION_NAME="$VERSION" -PKAMAL_VERSION_CODE="$code"
 
+      - name: Check the release APK
+        run: scripts/check-apk.sh app/build/outputs/apk/release/app-release.apk
+
+      # The APK's libraries are stripped; keep the unstripped ones to symbolize native crashes.
+      - name: Upload unstripped native libraries
+        uses: actions/upload-artifact@v6
+        with:
+          name: kamal-${{ env.VERSION }}-native-symbols
+          path: app/build/intermediates/merged_native_libs/release/mergeReleaseNativeLibs/out/lib/arm64-v8a/*.so
+          if-no-files-found: error
+
       - name: Upload release APK
         uses: actions/upload-artifact@v6
         with:

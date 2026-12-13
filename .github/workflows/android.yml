@@ -46,16 +46,22 @@ jobs:
         run: ./gradlew assembleDebug
 
       # The native libraries are easy to lose in packaging, and no unit test would notice: check the real APK.
+      # Also fails if any library is not 16 KB page aligned (Android 15 devices).
       - name: Check the model engine is inside the APK
+        run: scripts/check-apk.sh app/build/outputs/apk/debug/app-debug.apk
+
+      # R8 only runs for release builds, so build one with a throwaway key to catch shrinker problems on PRs.
+      - name: Build release APK (throwaway key)
         run: |
-          apk=app/build/outputs/apk/debug/app-debug.apk
-          unzip -l "$apk" | grep -E "lib/arm64-v8a/libkamal_engine.so"
-          unzip -l "$apk" | grep -E "lib/arm64-v8a/libllama.so"
-          unzip -l "$apk" | grep -E "lib/arm64-v8a/libggml-cpu-.*\.so" | head -3
-          unzip -l "$apk" | grep -E "lib/arm64-v8a/libggml-opencl.so"
-          # Only a link-time stub: shipping it would shadow the phone's own OpenCL driver and break the GPU path.
-          if unzip -l "$apk" | grep -E "libOpenCL.so"; then echo "libOpenCL.so must not be in the APK"; exit 1; fi
-          if unzip -l "$apk" | grep -E "lib/(armeabi-v7a|x86|x86_64)/"; then echo "unexpected ABI in the APK"; exit 1; fi
+          keytool -genkeypair -keystore "$RUNNER_TEMP/ci.jks" -storepass ci-throwaway -keypass ci-throwaway \
+            -alias kamal -keyalg RSA -keysize 2048 -validity 2 -dname "CN=ci"
+          ./gradlew assembleRelease
+        env:
+          KAMAL_STORE_FILE: ${{ runner.temp }}/ci.jks
+          KAMAL_STORE_PASSWORD: ci-throwaway
+
+      - name: Check the release APK
+        run: scripts/check-apk.sh app/build/outputs/apk/release/app-release.apk
 
       - name: Upload test and lint reports
         if: always()
