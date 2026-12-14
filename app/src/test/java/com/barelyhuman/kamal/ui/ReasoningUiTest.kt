@@ -95,6 +95,23 @@ class ReasoningUiTest {
         assertEquals("Granite 4.0 H Micro", picked?.label)
     }
 
+    @Test fun `a repository's files say what their labels mean, and the key opens`() {
+        val state = UiState(
+            screen = Screen.Models, totalRamBytes = 8_000_000_000,
+            models = ModelsState(repo = "unsloth/Qwen3-4B-GGUF", files = listOf(
+                com.barelyhuman.kamal.models.HfFile("Qwen3-4B-Q4_K_M.gguf", 2_500_000_000, null),
+                com.barelyhuman.kamal.models.HfFile("Qwen3-4B-IQ3_XXS.gguf", 1_600_000_000, null),
+            )),
+        )
+        rule.setContent { KamalTheme { ModelsScreen(state, object : AppActions {}) } }
+        rule.onNodeWithText("4-bit, medium · the usual pick: close to full quality").assertIsDisplayed()
+        rule.onNodeWithText("3-bit, i-quant, extra-extra small", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("What do Q4_K_M, IQ4_XS… mean?").performClick()
+        rule.onNodeWithText("Reading a model's file name").assertIsDisplayed()
+        rule.onNodeWithText("Got it").performClick()
+        rule.onNodeWithText("Reading a model's file name").assertDoesNotExist()
+    }
+
     @Test fun `a suggested model already on the phone says Downloaded`() {
         val state = UiState(
             screen = Screen.Models, totalRamBytes = 6_000_000_000,

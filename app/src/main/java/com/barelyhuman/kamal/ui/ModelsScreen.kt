@@ -13,6 +13,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -37,6 +42,9 @@ import com.barelyhuman.kamal.models.HfModel
 import com.barelyhuman.kamal.models.ModelStore
 import com.barelyhuman.kamal.models.Recommended
 import com.barelyhuman.kamal.models.fitFor
+import com.barelyhuman.kamal.models.QUANT_GLOSSARY
+import com.barelyhuman.kamal.models.quantInfo
+import com.barelyhuman.kamal.models.quantLabel
 import com.barelyhuman.kamal.models.recommendedFor
 
 /** Downloaded models, and a search of Hugging Face for more. Opening a repository lists its GGUF files. */
@@ -70,7 +78,7 @@ private fun Browse(state: UiState, actions: AppActions) {
             Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(modelLabel(model.fileName), style = MaterialTheme.typography.titleSmall)
-                    val note = listOfNotNull(humanSize(model.sizeBytes), if (model.kind.isChatModel) null else "not a chat model, can be deleted").joinToString(" · ")
+                    val note = listOfNotNull(humanSize(model.sizeBytes), quantShort(quantLabel(model.fileName)), if (model.kind.isChatModel) null else "not a chat model, can be deleted").joinToString(" · ")
                     Text(note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 TextButton(onClick = { actions.deleteModel(model.fileName) }) {
@@ -100,6 +108,7 @@ private fun Browse(state: UiState, actions: AppActions) {
         }
 
         item { SectionLabel("Find more on Hugging Face", Modifier.padding(horizontal = 24.dp, vertical = 12.dp)) }
+        item { QuantHelp() }
         item {
             OutlinedTextField(
                 value = query, onValueChange = { query = it }, singleLine = true,
@@ -127,6 +136,7 @@ private fun RecommendedRow(pick: Recommended, state: UiState, actions: AppAction
         Text(pick.label, style = MaterialTheme.typography.titleSmall)
         val note = listOfNotNull(
             humanSize(pick.sizeBytes),
+            quantShort(quantLabel(pick.path)),
             if (state.totalRamBytes > 0) when (fit) {
                 Fit.Good -> "fits this phone"
                 Fit.Tight -> "may be slow or run out of memory"
@@ -158,6 +168,7 @@ private fun RepoFiles(state: UiState, actions: AppActions) {
     val m = state.models
     val repo = m.repo ?: return
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 48.dp)) {
+        item { QuantHelp() }
         if (m.filesLoading) item { Muted("Loading files…") }
         m.filesError?.let { err -> item { Muted(err) } }
         if (!m.filesLoading && m.filesError == null && m.files.isEmpty()) item { Muted("This repository has no GGUF files.") }
@@ -188,6 +199,10 @@ private fun FileRow(repo: String, file: HfFile, state: UiState, actions: AppActi
             },
         ).joinToString(" · ")
         Text(note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        // What the label in the name means ("4-bit, medium · the usual pick: close to full quality").
+        if (kind.isChatModel) quantInfo(file.quant)?.let { info ->
+            Text(info.short, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         when {
             download != null -> DownloadRow(download, actions)
             installed -> Text("Downloaded", style = MaterialTheme.typography.labelLarge)
@@ -212,6 +227,49 @@ private fun DownloadRow(d: DownloadState, actions: AppActions) {
             d.note?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             TextButton(onClick = { actions.cancelDownload(d.fileName) }) { Text("Cancel") }
         }
+    }
+}
+
+/** "Q4_K_M: 4-bit, medium": the label and what it is, short enough for a size line. */
+private fun quantShort(label: String?): String? {
+    val info = quantInfo(label) ?: return label
+    return "$label: ${info.short.substringBefore(" · ")}"
+}
+
+/** "What do Q4_K_M, IQ4_XS… mean?": a button that opens the key to the labels in file names. */
+@Composable
+private fun QuantHelp() {
+    var open by rememberSaveable { mutableStateOf(false) }
+    TextButton(onClick = { open = true }, modifier = Modifier.padding(horizontal = 12.dp).heightIn(min = 48.dp)) {
+        Text("What do Q4_K_M, IQ4_XS… mean?")
+    }
+    if (open) {
+        AlertDialog(
+            onDismissRequest = { open = false },
+            containerColor = MaterialTheme.kamal.raised,
+            shape = RoundedCornerShape(28.dp),
+            title = { Text("Reading a model's file name", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        "A model comes in several files of different sizes. The letters and numbers at the end of the name say how much it was compressed.",
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    for ((part, meaning) in QUANT_GLOSSARY) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(part, style = MaterialTheme.typography.titleSmall)
+                            Text(meaning, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { open = false },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onBackground),
+                ) { Text("Got it") }
+            },
+        )
     }
 }
 

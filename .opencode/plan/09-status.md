@@ -98,3 +98,9 @@ Open: with the GPU switched back on, is `GPU, N layers` reported for a hybrid (G
 - The model is no longer dropped at TRIM_MEMORY_BACKGROUND (40), only from TRIM_MEMORY_MODERATE (60): switching apps no longer costs a reload.
 - Clear log also empties `logs/engine.log` (old load dots gone).
 - Tests: app 134, engine 11, green.
+
+## bot.9: what Q4_K_M, IQ4_XS… mean
+
+- `models/Quant.kt`: `quantLabel(fileName)` (now also TQ1_0/TQ2_0, MXFP4), `quantInfo(label)` → bits, one-line meaning, verdict (Recommended: Q4_K_M/Q4_K_S/IQ4_XS/IQ4_NL; Avoid: ≤2-bit, ternary, F16/BF16/F32), `QUANT_GLOSSARY`.
+- Models screen: each file in a repository gets a meaning line ("4-bit, medium · the usual pick: close to full quality"); installed and recommended rows show "Q4_K_M: 4-bit, medium"; a "What do Q4_K_M, IQ4_XS… mean?" button (top of a repository's files, and above the search) opens a dialog with the key.
+- Tests: app 135, engine 11, models 27, green.

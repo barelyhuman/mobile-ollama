@@ -28,13 +28,14 @@ data class HfModel(
 /** One file of a repository. [sha256] is the content hash Hugging Face records for large files. */
 data class HfFile(val path: String, val sizeBytes: Long, val sha256: String?) {
     val name: String get() = path.substringAfterLast('/')
-    val quant: String? get() = QUANT.find(name)?.value?.uppercase()
+    val quant: String? get() = quantLabel(name)
     val kind: FileKind get() = fileKind(path)
-
-    private companion object {
-        val QUANT = Regex("""(?i)(?<![A-Za-z0-9])(IQ\d(?:_[A-Z0-9]+)*|Q\d(?:_[A-Z0-9]+)+|F16|BF16|F32)(?![A-Za-z0-9])""")
-    }
 }
+
+private val QUANT = Regex("""(?i)(?<![A-Za-z0-9])(IQ\d(?:_[A-Z0-9]+)*|TQ\d_\d|Q\d(?:_[A-Z0-9]+)+|MXFP4|F16|BF16|F32)(?![A-Za-z0-9])""")
+
+/** The quantization label in a GGUF file name ("Q4_K_M", "IQ3_XXS", "BF16"), upper case; null when there is none. */
+fun quantLabel(fileName: String): String? = QUANT.find(fileName.substringAfterLast('/'))?.value?.uppercase()
 
 @Serializable
 private data class TreeEntry(val type: String = "", val path: String = "", val size: Long = 0, val lfs: Lfs? = null) {
