@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Semver version to release, e.g. 0.2.0 or 0.2.0-beta.1 (creates tag v<version> and a GitHub release)"
+        description: "Semver version to release, e.g. 0.2.0 or 0.2.0-beta.1, or just \"bot\" for the next -bot.N after the latest -bot release (creates tag v<version> and a GitHub release)"
         required: true
         type: string
 
@@ -14,14 +14,21 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: true
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v5
+        with:
+          cache-disabled: true
+
+      - name: Install the NDK and CMake
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" "cmake;3.22.1" > /dev/null
 
       - name: Validate the version and make sure the tag is free
         env:
@@ -29,6 +36,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="${VERSION#v}"
+          if [[ $version == bot ]]; then
+            # The next build on the bot channel: same base version, next number after the highest existing -bot.N tag.
+            last=$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/v" --paginate -q '.[].ref' \
+              | sed 's#refs/tags/v##' | grep -E -- '-bot\.[0-9]+$' | sort -V | tail -n 1 || true)
+            [[ -n $last ]] || { echo "There is no earlier -bot release to continue from. Pass a full version such as 0.2.0-bot.0"; exit 1; }
+            version="${last%-bot.*}-bot.$(( ${last##*.} + 1 ))"
+            echo "Next bot release: $version"
+          fi
           re='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'
           [[ $version =~ $re ]] || { echo "'$VERSION' is not a valid semver version"; exit 1; }
           if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/v$version" >/dev/null 2>&1; then
@@ -48,9 +63,31 @@ jobs:
         env:
           KAMAL_STORE_PASSWORD: ${{ secrets.KAMAL_STORE_PASSWORD }}
         run: |
-          # versionCode rises with the version: major*1000000 + minor*1000 + patch (each part under 1000)
-          IFS=. read -r maj min pat <<< "${VERSION%%-*}"
-          ./gradlew assembleRelease -PKAMAL_VERSION_NAME="$VERSION" -PKAMAL_VERSION_CODE=$((maj*1000000 + min*1000 + pat))
+          # versionCode must rise with every release, pre-releases included, or Android and Obtainium may not offer
+          # the update: (major*10000 + minor*100 + patch)*100 + pre, where pre is the number at the end of a
+          # "-beta.N" / "-rc.N" suffix (0 if none) and 99 for a final release. Each part must stay under 100.
+          core="${VERSION%%-*}"
+          IFS=. read -r maj min pat <<< "$core"
+          if [[ $VERSION == *-* ]]; then
+            pre="${VERSION##*[!0-9]}"; pre="${pre:-0}"
+          else
+            pre=99
+          fi
+          if (( min > 99 || pat > 99 || pre > 99 )); then echo "minor, patch and the pre-release number must be under 100"; exit 1; fi
+          code=$(( (maj*10000 + min*100 + pat)*100 + pre ))
+          echo "versionCode $code"
+          ./gradlew assembleRelease -PKAMAL_VERSION_NAME="$VERSION" -PKAMAL_VERSION_CODE="$code"
+
+      - name: Check the release APK
+        run: scripts/check-apk.sh app/build/outputs/apk/release/app-release.apk
+
+      # The APK's libraries are stripped; keep the unstripped ones to symbolize native crashes.
+      - name: Upload unstripped native libraries
+        uses: actions/upload-artifact@v6
+        with:
+          name: kamal-${{ env.VERSION }}-native-symbols
+          path: app/build/intermediates/merged_native_libs/release/mergeReleaseNativeLibs/out/lib/arm64-v8a/*.so
+          if-no-files-found: error
 
       - name: Upload release APK
         uses: actions/upload-artifact@v6

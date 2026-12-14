@@ -6,7 +6,6 @@ private const val DAY = 24 * HOUR
 
 /** The word a thread row shows in its status slot: the status, or how long ago it was updated. */
 fun threadStateText(status: ThreadStatus?, updatedAt: Long, now: Long = System.currentTimeMillis()): String = when (status) {
-    ThreadStatus.NeedsApproval -> "Approve"
     ThreadStatus.NewReply -> "New reply"
     ThreadStatus.Running -> "Running"
     ThreadStatus.Failed -> "Failed"

@@ -11,14 +11,19 @@ fun signingSecret(name: String): String? =
 android {
     namespace = "com.barelyhuman.kamal"
     compileSdk = 35
+    // Same NDK as the engine. Without it AGP looks for its own default NDK to strip the native libraries, does not find it,
+    // and ships them unstripped ("Unable to strip the following libraries").
+    ndkVersion = "27.2.12479018"
 
     defaultConfig {
         applicationId = "com.barelyhuman.kamal"
         minSdk = 26
         targetSdk = 35
-        // CI passes these when building a tagged release (see scripts/release.sh); local builds keep the defaults.
+        // CI passes these when building a tagged release (see .github/workflows/release.yml); local builds keep the defaults.
         versionCode = providers.gradleProperty("KAMAL_VERSION_CODE").orNull?.toInt() ?: 1
         versionName = providers.gradleProperty("KAMAL_VERSION_NAME").orNull ?: "0.1.0"
+        // Models only run on 64-bit ARM. This also drops the other ABIs' libraries that Compose brings along.
+        ndk { abiFilters += "arm64-v8a" }
     }
 
     // One fixed debug key, so every build (local or CI) has the same signature and installs over the last one.
@@ -46,7 +51,9 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("release")
         }
     }
@@ -57,6 +64,15 @@ android {
     }
     kotlinOptions {
         jvmTarget = "17"
+    }
+    packaging {
+        // The model engine finds its per-CPU backend libraries (libggml-cpu-*.so) by listing the app's native library
+        // folder, so they must be extracted to disk at install time instead of being read from inside the APK.
+        jniLibs {
+            useLegacyPackaging = true
+            // Only a link-time stub. The phone's own libOpenCL.so must be the one that loads, never a copy from the APK.
+            excludes += "**/libOpenCL.so"
+        }
     }
     buildFeatures {
         compose = true
@@ -79,21 +95,6 @@ android {
     }
 }
 
-evaluationDependsOn(":runner") // its distTar task must exist before this file looks it up
-
-// The runner program ships inside the app: setup uploads it over SSH, so the remote machine downloads nothing.
-val runnerTar = project(":runner").tasks.named<Tar>("distTar")
-val copyRunnerDist by tasks.registering(Copy::class) {
-    // Not "*.gz": Android's asset packaging strips that suffix and unpacks the file, so the app could not find it.
-    from(runnerTar.flatMap { it.archiveFile }) { rename { "runner-dist.bin" } }
-    into(layout.buildDirectory.dir("generated/runnerAssets"))
-}
-android.sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/runnerAssets"))
-// Release builds also run lint-vital, which reads the same asset folder.
-tasks.configureEach {
-    if ((name.startsWith("merge") && name.endsWith("Assets")) || name.contains("lintvital", ignoreCase = true)) dependsOn(copyRunnerDist)
-}
-
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
@@ -105,14 +106,15 @@ dependencies {
     implementation(libs.compose.material3)
     implementation(libs.compose.material.icons.core)
     implementation(libs.compose.material.icons.extended)
-    implementation(project(":agent"))
-    implementation(project(":bootstrap"))
+    implementation(project(":assistant"))
+    implementation(project(":models"))
+    implementation(project(":engine"))
     implementation(libs.kotlinx.coroutines.android)
     debugImplementation(libs.compose.ui.tooling)
 
     testImplementation(libs.junit)
-    testImplementation(project(":runner")) // a real runner for the remote-workspace tests
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.okhttp.mockwebserver)
     testImplementation(libs.robolectric)
     testImplementation(platform(libs.compose.bom))
     testImplementation(libs.compose.ui.test.junit4)

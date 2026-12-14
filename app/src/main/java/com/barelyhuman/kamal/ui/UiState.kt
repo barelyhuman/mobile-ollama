@@ -1,129 +1,116 @@
 package com.barelyhuman.kamal.ui
 
-import com.barelyhuman.kamal.agent.AppSettings
-import com.barelyhuman.kamal.agent.ChatItem
-import com.barelyhuman.kamal.agent.ModelInfo
-import com.barelyhuman.kamal.agent.thread.DEVICE_WORKSPACE
-import com.barelyhuman.kamal.agent.thread.ThreadMeta
-import com.barelyhuman.kamal.bootstrap.SshAuth
-import com.barelyhuman.kamal.bootstrap.boxd.BoxdRegion
-import com.barelyhuman.kamal.bootstrap.boxd.BoxdSize
-import com.barelyhuman.kamal.bootstrap.digitalocean.DoRegion
-import com.barelyhuman.kamal.bootstrap.digitalocean.DoSize
-import com.barelyhuman.kamal.data.Backend
-import com.barelyhuman.kamal.data.BoxdOrphan
-import com.barelyhuman.kamal.data.RemoteEnvironment
+import com.barelyhuman.kamal.assistant.AppSettings
+import com.barelyhuman.kamal.assistant.ChatItem
+import com.barelyhuman.kamal.assistant.thread.ThreadMeta
+import com.barelyhuman.kamal.data.CpuInfo
+import com.barelyhuman.kamal.models.HfFile
+import com.barelyhuman.kamal.models.HfModel
+import com.barelyhuman.kamal.models.LocalModel
 
-enum class Screen { Threads, Settings, Chat, RemoteSetup, DigitalOceanSetup, BoxdSetup }
+enum class Screen { Threads, Chat, Settings, Models }
 
 /** What a thread in the list needs the person to know. Threads with nothing to flag are absent from the map. */
-enum class ThreadStatus { NeedsApproval, Running, NewReply, Failed, Stopped, Interrupted }
+enum class ThreadStatus { Running, NewReply, Failed, Stopped, Interrupted }
 
-data class PendingApproval(val toolName: String, val preview: String)
+/** What a running reply is doing right now; shown in the chat header while it runs. */
+sealed interface RunPhase {
+    /** The model is being read from storage into memory (not shown when it is already loaded). */
+    data object Loading : RunPhase
+    /** The model is reading the conversation (the prompt) before it writes. */
+    data object Reading : RunPhase
+    /** Text is coming. [tokPerSec] is a live estimate from pieces received, null until there are enough to tell. */
+    data class Writing(val tokPerSec: Double?) : RunPhase
+    data class Tool(val name: String) : RunPhase
+}
+
+/** The word for a phase, e.g. "Writing 6.1 tok/s". */
+fun RunPhase.label(): String = when (this) {
+    RunPhase.Loading -> "Loading"
+    RunPhase.Reading -> "Reading"
+    is RunPhase.Writing -> if (tokPerSec != null) "Writing ${"%.1f".format(java.util.Locale.US, tokPerSec)} tok/s" else "Writing"
+    is RunPhase.Tool -> toolPhaseWord(name)
+}
+
+/** The label without the changing number, so a screen reader announces a phase once, not every update. */
+fun RunPhase.spoken(): String = if (this is RunPhase.Writing) "Writing" else label()
+
+fun toolPhaseWord(name: String): String = when (name) {
+    "web_search" -> "Searching"
+    "web_fetch" -> "Reading a page"
+    "remember", "forget" -> "Saving note"
+    else -> "Using $name"
+}
 
 data class ChatState(
     val threadId: String,
     val title: String,
+    /** File name of the model this thread uses. */
     val model: String,
     val items: List<ChatItem>,
     val notes: String,
-    /** "device" or "remote:<environment id>". */
-    val workspace: String = DEVICE_WORKSPACE,
-    val workspaceLabel: String = "This phone",
+    /** Speed of the last reply, e.g. "6.2 tok/s". */
+    val speed: String? = null,
+    /** What the running reply is doing; null when nothing runs. */
+    val phase: RunPhase? = null,
+    /** Whether the next reply lets a thinking model reason first (the thread's choice, else the app default). */
+    val think: Boolean = false,
+    /** The last reply was cut off at the reply limit, so Continue is offered under it. */
+    val truncated: Boolean = false,
 )
 
-/** What the person typed to set up a machine. Lives only for the duration of setup and is never saved. */
-class SetupForm(
-    val name: String,
-    val host: String,
-    val sshPort: Int,
-    val user: String,
-    val auth: SshAuth,
-    val httpsPort: Int,
-) {
-    // Never print credentials, even by accident in a log or a test failure.
-    override fun toString() = "SetupForm($user@$host:$sshPort)"
-}
-
-data class HostKeyPrompt(val host: String, val algorithm: String, val fingerprint: String)
-
-data class SetupState(
-    val running: Boolean = false,
-    val log: List<String> = emptyList(),
-    val hostKeyPrompt: HostKeyPrompt? = null,
+/** A model download in progress, or one that failed (kept on screen with its [error] until retried or dismissed). */
+data class DownloadState(
+    val fileName: String,
+    val label: String,
+    val progress: Float,
     val error: String? = null,
-    /** Set up fine, but the phone could not reach it yet (usually a firewall). */
-    val warning: String? = null,
-    val finished: Boolean = false,
+    val bytes: Long = 0,
+    val total: Long = 0,
+    /** Set while the download is waiting to try again, e.g. "Connection lost. Retrying (2 of 6)". */
+    val note: String? = null,
+    /** What to download again if this one failed and the person presses Retry. */
+    val repoId: String = "",
+    val file: HfFile? = null,
 )
 
-/** Creating a machine at DigitalOcean. The account token lives in the SecretStore, never here. */
-data class DigitalOceanState(
-    val loading: Boolean = false,
-    /** Regions and sizes were loaded, so the token works and the person can choose. */
-    val connected: Boolean = false,
-    val hasSavedToken: Boolean = false,
-    val regions: List<DoRegion> = emptyList(),
-    val sizes: List<DoSize> = emptyList(),
-    val creating: Boolean = false,
-    val log: List<String> = emptyList(),
-    val error: String? = null,
-    val warning: String? = null,
-    val finished: Boolean = false,
-    /** Creating the machine was attempted and did not work. The log and error stay on screen until dismissed. */
-    val failed: Boolean = false,
-)
-
-/** Creating a machine at boxd. The API key lives in the SecretStore, never here. */
-data class BoxdState(
-    val loading: Boolean = false,
-    /** The key was accepted and the regions loaded, so the person can choose. */
-    val connected: Boolean = false,
-    val hasSavedKey: Boolean = false,
-    /** Home region first. A region with `enabled = false` is shown but cannot be chosen (the org must enable it). */
-    val regions: List<BoxdRegion> = emptyList(),
-    val sizes: List<BoxdSize> = BoxdSize.ALL,
-    val creating: Boolean = false,
-    val log: List<String> = emptyList(),
-    val error: String? = null,
-    val warning: String? = null,
-    val finished: Boolean = false,
-    /** Creating the machine was attempted and did not work. The log and error stay on screen until dismissed. */
-    val failed: Boolean = false,
+/** Everything on the Models screen: what is installed is in [UiState.installed], the rest is browsing Hugging Face. */
+data class ModelsState(
+    val query: String = "",
+    val results: List<HfModel> = emptyList(),
+    val searching: Boolean = false,
+    val searchError: String? = null,
+    /** The repository whose files are shown, if one is open. */
+    val repo: String? = null,
+    val files: List<HfFile> = emptyList(),
+    val filesLoading: Boolean = false,
+    val filesError: String? = null,
+    val downloads: Map<String, DownloadState> = emptyMap(),
 )
 
 data class UiState(
     val screen: Screen = Screen.Threads,
     val settings: AppSettings = AppSettings(),
-    val apiKey: String = "",
+    /** The Hugging Face access token, loaded from the encrypted store. Blank when none is set. */
+    val hfToken: String = "",
     val threads: List<ThreadMeta> = emptyList(),
-    val environments: List<RemoteEnvironment> = emptyList(),
-    val models: List<ModelInfo> = emptyList(),
-    val loadingModels: Boolean = false,
-    /** Why the model list could not be loaded for the chat's model sheet. */
-    val modelsError: String? = null,
-    val modelPickerOpen: Boolean = false,
-    val workspacePickerOpen: Boolean = false,
-    val chat: ChatState? = null,
     val threadStatus: Map<String, ThreadStatus> = emptyMap(),
-    /** Whether the open thread has a run going, and its approval waiting. Both follow the open thread only. */
+    val installed: List<LocalModel> = emptyList(),
+    /** Downloads that stopped part way and left a .part file taking space; they can be resumed or deleted. */
+    val partials: List<LocalModel> = emptyList(),
+    /** The phone's total RAM, used to say whether a model fits. 0 when unknown. */
+    val totalRamBytes: Long = 0,
+    /** The phone's fast cores and what automatic threads means here, for the settings copy. */
+    val cpu: CpuInfo = CpuInfo(),
+    val chat: ChatState? = null,
+    /** Whether the open thread has a reply being written. */
     val running: Boolean = false,
-    val pendingApproval: PendingApproval? = null,
     /** Problem shown in the chat or thread list. */
     val error: String? = null,
-    /** Result of Save / Test connection on the settings screen. */
     val settingsMessage: String? = null,
-    /** Result of testing or removing a remote machine. */
-    val environmentMessage: String? = null,
-    /** Droplets the app could not delete; they may still be billing. */
-    val orphanDroplets: List<Long> = emptyList(),
-    val setup: SetupState = SetupState(),
-    val digitalOcean: DigitalOceanState = DigitalOceanState(),
-    val boxd: BoxdState = BoxdState(),
-    /** boxd machines the app could not delete; they may still be billing. */
-    val orphanBoxd: List<BoxdOrphan> = emptyList(),
+    val models: ModelsState = ModelsState(),
     /** Why the app crashed last time, if it did, so it can be shown and copied. */
     val crash: String? = null,
-) {
-    val needsKey: Boolean get() = Backend(settings.baseUrl).needsApiKey && apiKey.isBlank()
-}
+    /** Cloud machines the old version of the app created, which may still be running and billing. */
+    val legacyMachines: List<String> = emptyList(),
+)

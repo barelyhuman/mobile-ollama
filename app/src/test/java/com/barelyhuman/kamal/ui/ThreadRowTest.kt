@@ -33,7 +33,7 @@ import org.robolectric.annotation.Config
 class ThreadRowTest {
     @get:Rule val rule = createComposeRule()
 
-    private fun attention(s: ThreadStatus?) = s == ThreadStatus.NeedsApproval || s == ThreadStatus.NewReply
+    private fun attention(s: ThreadStatus?) = s == ThreadStatus.NewReply
 
     @Test fun `title width is identical across every status`() {
         val statuses = listOf<ThreadStatus?>(null) + ThreadStatus.values().toList()
@@ -68,7 +68,7 @@ class ThreadRowTest {
             }
         }
         val before = rule.onNodeWithText("Fix the typo", substring = true).getUnclippedBoundsInRoot()
-        status = ThreadStatus.NeedsApproval
+        status = ThreadStatus.NewReply
         rule.waitForIdle()
         assertEquals(before, rule.onNodeWithText("Fix the typo", substring = true).getUnclippedBoundsInRoot())
     }
@@ -95,7 +95,7 @@ class ThreadRowTest {
                 }
             }
         }
-        rule.onAllNodesWithTag("attention-dot", useUnmergedTree = true).assertCountEquals(2)
+        rule.onAllNodesWithTag("attention-dot", useUnmergedTree = true).assertCountEquals(1) // only NewReply
     }
 
     @Test fun `status is spoken and the row is one node`() {

@@ -29,7 +29,6 @@ class RelativeAgeTest {
     @Test fun `a future timestamp reads as now`() = assertEquals("now", relativeAge(now + day, now))
 
     @Test fun `status words`() {
-        assertEquals("Approve", threadStateText(ThreadStatus.NeedsApproval, 0, now))
         assertEquals("New reply", threadStateText(ThreadStatus.NewReply, 0, now))
         assertEquals("Running", threadStateText(ThreadStatus.Running, 0, now))
         assertEquals("Failed", threadStateText(ThreadStatus.Failed, 0, now))

@@ -19,13 +19,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.barelyhuman.kamal.data.KillSwitch
 import com.barelyhuman.kamal.ui.AppActions
 import com.barelyhuman.kamal.ui.AppViewModel
-import com.barelyhuman.kamal.ui.BoxdSetupScreen
 import com.barelyhuman.kamal.ui.ChatScreen
-import com.barelyhuman.kamal.ui.DigitalOceanSetupScreen
 import com.barelyhuman.kamal.ui.KamalTheme
-import com.barelyhuman.kamal.ui.RemoteSetupScreen
+import com.barelyhuman.kamal.ui.ModelsScreen
 import com.barelyhuman.kamal.ui.Screen
 import com.barelyhuman.kamal.ui.SettingsScreen
 import com.barelyhuman.kamal.ui.ThreadListScreen
@@ -34,6 +33,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // So that closing the app from the recent apps list ends it, including any model that is running.
+        startService(Intent(this, KillSwitchService::class.java))
         setContent {
             KamalTheme {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -51,14 +52,18 @@ class MainActivity : ComponentActivity() {
                             Screen.Threads -> ThreadListScreen(state, actions)
                             Screen.Settings -> SettingsScreen(state, actions)
                             Screen.Chat -> ChatScreen(state, actions)
-                            Screen.RemoteSetup -> RemoteSetupScreen(state, actions)
-                            Screen.DigitalOceanSetup -> DigitalOceanSetupScreen(state, actions)
-                            Screen.BoxdSetup -> BoxdSetupScreen(state, actions)
+                            Screen.Models -> ModelsScreen(state, actions)
                         }
                     }
                 }
             }
         }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        // Closing the app (not rotating it, which also destroys the activity) ends the process and any running model.
+        if (isFinishing) KillSwitch.engage("activity finished")
     }
 
     private fun shareLog(vm: AppViewModel) {

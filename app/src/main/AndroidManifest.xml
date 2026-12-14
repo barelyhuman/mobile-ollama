@@ -22,6 +22,14 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+        <!-- Lets the model engine load the phone's own OpenCL driver (the GPU path). Optional: without it, or on a phone
+             without a driver, everything runs on the CPU. -->
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
+        <!-- Notices a swipe away from the recent apps list, and ends the process (see KillSwitch). -->
+        <service
+            android:name=".KillSwitchService"
+            android:exported="false"
+            android:stopWithTask="false" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

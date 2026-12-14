@@ -7,3 +7,6 @@ build/
 captures/
 .kotlin/
 eval-results/
+
+# Native build output
+.cxx/

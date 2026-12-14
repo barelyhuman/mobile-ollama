@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -47,9 +48,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
-import com.barelyhuman.kamal.agent.thread.DEVICE_WORKSPACE
-import com.barelyhuman.kamal.agent.thread.REMOTE_PREFIX
-import com.barelyhuman.kamal.agent.thread.ThreadMeta
+import com.barelyhuman.kamal.assistant.thread.ThreadMeta
+import com.barelyhuman.kamal.models.ModelStore
+import com.barelyhuman.kamal.models.recommendedFor
+import com.barelyhuman.kamal.models.speedNote
 
 @Composable
 fun ThreadListScreen(state: UiState, actions: AppActions) {
@@ -64,6 +66,12 @@ fun ThreadListScreen(state: UiState, actions: AppActions) {
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             Header("Threads") {
+                IconButton(onClick = actions::openModels, modifier = Modifier.size(44.dp)) {
+                    Icon(
+                        Icons.Rounded.Download, contentDescription = "Models",
+                        modifier = Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 IconButton(onClick = actions::openSettings, modifier = Modifier.size(44.dp)) {
                     Icon(
                         Icons.Rounded.Settings, contentDescription = "Settings",
@@ -94,11 +102,19 @@ fun ThreadListScreen(state: UiState, actions: AppActions) {
                         }
                     }
                 }
-                if (state.needsKey) {
-                    item(key = "needs-key") {
+                if (state.installed.none { it.kind.isChatModel }) {
+                    item(key = "start") { StartWithBanner(state, actions) }
+                }
+                if (state.legacyMachines.isNotEmpty()) {
+                    item(key = "legacy") {
                         Banner {
-                            Text("Add your Ollama API key to get started.", style = MaterialTheme.typography.bodyMedium)
-                            PillButton("Open settings", actions::openSettings)
+                            Text("Earlier versions of Kamal set up cloud machines that may still be running and billing you:", style = MaterialTheme.typography.labelLarge)
+                            state.legacyMachines.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+                            Text(
+                                "This version cannot delete them. Remove them in the DigitalOcean or boxd dashboard.",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            PillButton("Dismiss", actions::dismissLegacyNotice)
                         }
                     }
                 }
@@ -117,7 +133,7 @@ fun ThreadListScreen(state: UiState, actions: AppActions) {
                     item(key = "empty") {
                         Box(Modifier.fillMaxWidth().heightIn(min = 240.dp), contentAlignment = Alignment.Center) {
                             Text(
-                                "No threads yet. Tap + to start one.",
+                                if (state.installed.isEmpty()) "Download a model to get started. Tap the download icon above." else "No threads yet. Tap + to start one.",
                                 Modifier.widthIn(max = 280.dp).padding(horizontal = 24.dp, vertical = 48.dp),
                                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -145,8 +161,8 @@ fun ThreadListScreen(state: UiState, actions: AppActions) {
                                 ThreadRow(
                                     title = thread.title,
                                     stateText = threadStateText(status, thread.updatedAt),
-                                    stateDescription = stateDescription(state, thread, status),
-                                    attention = status == ThreadStatus.NeedsApproval || status == ThreadStatus.NewReply,
+                                    stateDescription = stateDescription(thread, status),
+                                    attention = status == ThreadStatus.NewReply,
                                     held = heldId == thread.id,
                                     dimmed = heldId != null && heldId != thread.id,
                                     onClick = {
@@ -192,7 +208,7 @@ fun ThreadListScreen(state: UiState, actions: AppActions) {
             title = { Text("Delete thread?", style = MaterialTheme.typography.titleLarge) },
             text = {
                 Text(
-                    "\"${thread.title}\" will be removed with its messages, notes and files.",
+                    "\"${thread.title}\" will be removed with its messages and notes.",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             },
@@ -211,31 +227,6 @@ fun ThreadListScreen(state: UiState, actions: AppActions) {
         )
     }
 
-    if (state.workspacePickerOpen) {
-        ChoiceOverlay(title = "Where should it work?", onDismiss = actions::dismissWorkspacePicker) {
-            ChoiceRow("This phone", "Files only. No shell.") { actions.chooseWorkspace(DEVICE_WORKSPACE) }
-            state.environments.forEach { env ->
-                ChoiceRow(env.name, "Files and a shell on your machine.") { actions.chooseWorkspace("$REMOTE_PREFIX${env.id}") }
-            }
-        }
-    }
-
-    if (state.modelPickerOpen) {
-        ChoiceOverlay(title = "Choose a model", onDismiss = actions::dismissModelPicker) {
-            when {
-                state.loadingModels -> Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                state.models.isEmpty() -> Text(
-                    state.error ?: "No models found.", Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                else -> LazyColumn(Modifier.heightIn(max = 360.dp)) {
-                    items(state.models, key = { it.name }) { m -> ChoiceRow(m.name, null) { actions.createThread(m.name) } }
-                }
-            }
-        }
-    }
 }
 
 private fun isDark(background: androidx.compose.ui.graphics.Color) = background.red + background.green + background.blue < 1.5f
@@ -275,6 +266,32 @@ private fun Banner(content: @Composable () -> Unit) {
     ) { content() }
 }
 
+/** No chat model yet: suggests the best one for this phone, with a one-tap download. */
+@Composable
+private fun StartWithBanner(state: UiState, actions: AppActions) {
+    val pick = remember(state.totalRamBytes) { recommendedFor(state.totalRamBytes).first() }
+    val download = state.models.downloads[ModelStore.localName(pick.repoId, pick.path)]
+    Banner {
+        Text("Start with ${pick.label} · ${humanSize(pick.sizeBytes)}", style = MaterialTheme.typography.labelLarge)
+        speedNote(pick.sizeBytes)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (download != null && download.error == null) {
+            Text("Downloading · ${(download.progress * 100).toInt()}%", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            androidx.compose.material3.LinearProgressIndicator(progress = { download.progress }, modifier = Modifier.fillMaxWidth())
+        } else {
+            download?.error?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                PillButton("Download") {
+                    if (download != null) actions.dismissDownloadError(download.fileName)
+                    actions.downloadRecommended(pick)
+                }
+                TextButton(onClick = actions::openModels, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onBackground)) {
+                    Text("More models")
+                }
+            }
+        }
+    }
+}
+
 /** Secondary button: fill + ink, pill, 48dp tall. */
 @Composable
 private fun PillButton(text: String, onClick: () -> Unit) {
@@ -285,66 +302,14 @@ private fun PillButton(text: String, onClick: () -> Unit) {
     ) { Text(text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onBackground) }
 }
 
-/** A rounded sheet from the bottom edge, drawn inside the screen (not a window), over a dark scrim. */
-@Composable
-private fun ChoiceOverlay(title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {
-    val colors = MaterialTheme.kamal
-    Box(
-        Modifier.fillMaxSize().background(colors.scrimDark)
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
-        contentAlignment = Alignment.BottomCenter,
-    ) {
-        Column(
-            Modifier.fillMaxWidth().background(colors.raised, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                // Swallow taps so only the scrim dismisses.
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
-                .padding(start = 12.dp, end = 12.dp, top = 12.dp).navigationBarsPadding().padding(bottom = 24.dp),
-        ) {
-            Box(
-                Modifier.align(Alignment.CenterHorizontally).size(width = 36.dp, height = 4.dp)
-                    .clip(RoundedCornerShape(2.dp)).background(colors.fillStrong),
-            )
-            Text(
-                title, Modifier.padding(start = 12.dp, end = 12.dp, top = 16.dp, bottom = 8.dp),
-                style = MaterialTheme.typography.titleLarge,
-            )
-            content()
-            TextButton(
-                onClick = onDismiss, modifier = Modifier.align(Alignment.End),
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onBackground),
-            ) { Text("Cancel") }
-        }
-    }
-}
-
-@Composable
-private fun ChoiceRow(title: String, note: String?, onClick: () -> Unit) {
-    Column(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(20.dp))
-            .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        note?.let {
-            Text(it, Modifier.padding(top = 1.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
 /** Spelled out for a screen reader, with where the thread lives (the row itself no longer shows the machine). */
-private fun stateDescription(state: UiState, thread: ThreadMeta, status: ThreadStatus?): String {
-    val spoken = when (status) {
-        ThreadStatus.NeedsApproval -> "Needs your approval"
-        ThreadStatus.NewReply -> "New reply"
-        ThreadStatus.Running -> "Running"
-        ThreadStatus.Failed -> "Last run failed"
-        ThreadStatus.Stopped -> "Stopped"
-        ThreadStatus.Interrupted -> "Interrupted"
-        null -> "Updated ${spokenAge(thread.updatedAt)}"
-    }
-    val machine = if (thread.workspace == DEVICE_WORKSPACE) null
-    else state.environments.firstOrNull { "$REMOTE_PREFIX${it.id}" == thread.workspace }?.name ?: "removed machine"
-    return if (machine == null) spoken else "$spoken. On $machine"
+private fun stateDescription(thread: ThreadMeta, status: ThreadStatus?): String = when (status) {
+    ThreadStatus.NewReply -> "New reply"
+    ThreadStatus.Running -> "Running"
+    ThreadStatus.Failed -> "Last reply failed"
+    ThreadStatus.Stopped -> "Stopped"
+    ThreadStatus.Interrupted -> "Interrupted"
+    null -> "Updated ${spokenAge(thread.updatedAt)}"
 }
 
 private fun spokenAge(updatedAt: Long): String {
