@@ -45,6 +45,7 @@ import com.barelyhuman.kamal.models.fitFor
 import com.barelyhuman.kamal.models.QUANT_GLOSSARY
 import com.barelyhuman.kamal.models.quantInfo
 import com.barelyhuman.kamal.models.quantLabel
+import com.barelyhuman.kamal.models.speedNote
 import com.barelyhuman.kamal.models.recommendedFor
 
 /** Downloaded models, and a search of Hugging Face for more. Opening a repository lists its GGUF files. */
@@ -78,7 +79,10 @@ private fun Browse(state: UiState, actions: AppActions) {
             Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(modelLabel(model.fileName), style = MaterialTheme.typography.titleSmall)
-                    val note = listOfNotNull(humanSize(model.sizeBytes), quantShort(quantLabel(model.fileName)), if (model.kind.isChatModel) null else "not a chat model, can be deleted").joinToString(" · ")
+                    val note = listOfNotNull(
+                        humanSize(model.sizeBytes), quantShort(quantLabel(model.fileName)),
+                        if (model.kind.isChatModel) speedNote(model.sizeBytes) else "not a chat model, can be deleted",
+                    ).joinToString(" · ")
                     Text(note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 TextButton(onClick = { actions.deleteModel(model.fileName) }) {
@@ -136,7 +140,7 @@ private fun RecommendedRow(pick: Recommended, state: UiState, actions: AppAction
         Text(pick.label, style = MaterialTheme.typography.titleSmall)
         val note = listOfNotNull(
             humanSize(pick.sizeBytes),
-            quantShort(quantLabel(pick.path)),
+            speedNote(pick.sizeBytes),
             if (state.totalRamBytes > 0) when (fit) {
                 Fit.Good -> "fits this phone"
                 Fit.Tight -> "may be slow or run out of memory"
@@ -186,7 +190,7 @@ private fun FileRow(repo: String, file: HfFile, state: UiState, actions: AppActi
     Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(file.name, style = MaterialTheme.typography.titleSmall)
         val note = listOfNotNull(
-            file.quant, humanSize(file.sizeBytes),
+            humanSize(file.sizeBytes), speedNote(file.sizeBytes),
             when (kind) {
                 FileKind.Projector -> "vision add-on, not a chat model"
                 FileKind.Helper -> "speed-up helper, not a chat model"

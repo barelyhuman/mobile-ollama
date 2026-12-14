@@ -32,11 +32,16 @@ private val GRANITE_TINY = Recommended(
     4_230_976_352, "5a38b08c441ae1adbafb1d2b8a7167e0d48734d83af68b268cefea1eec553dcd", 10_000_000_000,
 )
 
-/** Best first. Tiers are by the phone's total RAM; an unknown size (<= 0) gets the safest list. */
+/**
+ * Best first. Tiers are by the phone's total RAM; an unknown size (<= 0) gets the safest list.
+ *
+ * Speed is first now, not size: a model that fits but writes at 4 tokens a second is not a chat partner (see
+ * [speedNote]). So the 1.7B class leads on a roomy phone, and the 4B is offered further down with its speed shown.
+ */
 fun recommendedFor(totalRamBytes: Long): List<Recommended> = when {
     totalRamBytes <= 0 -> listOf(QWEN3_1_7B)
-    totalRamBytes >= 10_000_000_000 -> listOf(GRANITE_TINY, QWEN3_4B, GRANITE_MICRO)
-    totalRamBytes >= 7_000_000_000 -> listOf(QWEN3_4B, GRANITE_MICRO, QWEN3_1_7B)
-    totalRamBytes >= 5_000_000_000 -> listOf(GRANITE_MICRO, QWEN3_1_7B)
+    totalRamBytes >= 10_000_000_000 -> listOf(QWEN3_1_7B, GRANITE_MICRO, QWEN3_4B, GRANITE_TINY)
+    totalRamBytes >= 7_000_000_000 -> listOf(QWEN3_1_7B, GRANITE_MICRO, QWEN3_4B)
+    totalRamBytes >= 5_000_000_000 -> listOf(QWEN3_1_7B, GRANITE_MICRO)
     else -> listOf(QWEN3_1_7B)
 }

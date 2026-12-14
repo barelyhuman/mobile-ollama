@@ -104,3 +104,11 @@ Open: with the GPU switched back on, is `GPU, N layers` reported for a hybrid (G
 - `models/Quant.kt`: `quantLabel(fileName)` (now also TQ1_0/TQ2_0, MXFP4), `quantInfo(label)` → bits, one-line meaning, verdict (Recommended: Q4_K_M/Q4_K_S/IQ4_XS/IQ4_NL; Avoid: ≤2-bit, ternary, F16/BF16/F32), `QUANT_GLOSSARY`.
 - Models screen: each file in a repository gets a meaning line ("4-bit, medium · the usual pick: close to full quality"); installed and recommended rows show "Q4_K_M: 4-bit, medium"; a "What do Q4_K_M, IQ4_XS… mean?" button (top of a repository's files, and above the search) opens a dialog with the key.
 - Tests: app 135, engine 11, models 27, green.
+
+## bot.10: speed on the row, and picks ordered by it
+
+- Measured: Qwen3 4B Q4_K_M (2.5 GB) writes at 5 tok/s on the Edge 70 Fusion = 12.5 GB/s of memory read, which is the phone's ceiling. Decode reads the whole file per token, so no CPU tuning beats it; only a smaller file or a working GPU does.
+- `models/Speed.kt`: `estimatedTokensPerSecond(size)` from 11 GB/s (slightly under the measured 12.5, so not optimistic), `speedNote()` → "about 9 tok/s" / "about 4 tok/s, slow" / "…, too slow to read".
+- Shown on suggested picks, installed models, repository files, and the "Start with …" banner.
+- `recommendedFor` now leads with Qwen3 1.7B (≈9 tok/s) on every tier from 5 GB up; the 4B stays in the list with its speed shown. 10 GB+ keeps Granite Tiny last.
+- Tests: app 135, engine 11, models 31, green.

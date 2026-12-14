@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.barelyhuman.kamal.assistant.thread.ThreadMeta
 import com.barelyhuman.kamal.models.ModelStore
 import com.barelyhuman.kamal.models.recommendedFor
+import com.barelyhuman.kamal.models.speedNote
 
 @Composable
 fun ThreadListScreen(state: UiState, actions: AppActions) {
@@ -272,6 +273,7 @@ private fun StartWithBanner(state: UiState, actions: AppActions) {
     val download = state.models.downloads[ModelStore.localName(pick.repoId, pick.path)]
     Banner {
         Text("Start with ${pick.label} · ${humanSize(pick.sizeBytes)}", style = MaterialTheme.typography.labelLarge)
+        speedNote(pick.sizeBytes)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         if (download != null && download.error == null) {
             Text("Downloading · ${(download.progress * 100).toInt()}%", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             androidx.compose.material3.LinearProgressIndicator(progress = { download.progress }, modifier = Modifier.fillMaxWidth())

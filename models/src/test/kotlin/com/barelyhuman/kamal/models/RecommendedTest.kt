@@ -9,10 +9,10 @@ class RecommendedTest {
     private fun names(ram: Long) = recommendedFor(ram).map { it.label }
 
     @Test fun `tier boundaries`() {
-        assertEquals(listOf("Granite 4.0 H Tiny", "Qwen3 4B Instruct 2507", "Granite 4.0 H Micro"), names(10_000_000_000))
-        assertEquals(listOf("Qwen3 4B Instruct 2507", "Granite 4.0 H Micro", "Qwen3 1.7B"), names(9_999_999_999))
+        assertEquals(listOf("Qwen3 1.7B", "Granite 4.0 H Micro", "Qwen3 4B Instruct 2507", "Granite 4.0 H Tiny"), names(10_000_000_000))
+        assertEquals(listOf("Qwen3 1.7B", "Granite 4.0 H Micro", "Qwen3 4B Instruct 2507"), names(9_999_999_999))
         assertEquals(names(9_999_999_999), names(7_000_000_000))
-        assertEquals(listOf("Granite 4.0 H Micro", "Qwen3 1.7B"), names(6_999_999_999))
+        assertEquals(listOf("Qwen3 1.7B", "Granite 4.0 H Micro"), names(6_999_999_999))
         assertEquals(names(6_999_999_999), names(5_000_000_000))
         assertEquals(listOf("Qwen3 1.7B"), names(4_999_999_999))
         assertEquals(listOf("Qwen3 1.7B"), names(0))

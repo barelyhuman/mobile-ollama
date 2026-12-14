@@ -90,9 +90,10 @@ class ReasoningUiTest {
         val state = UiState(screen = Screen.Models, totalRamBytes = 6_000_000_000)
         rule.setContent { KamalTheme { ModelsScreen(state, object : AppActions { override fun downloadRecommended(pick: Recommended) { picked = pick } }) } }
         rule.onNodeWithText("Recommended for this phone").assertIsDisplayed()
-        rule.onNodeWithText("Granite 4.0 H Micro").assertIsDisplayed()
+        rule.onNodeWithText("Qwen3 1.7B").assertIsDisplayed()
+        rule.onNodeWithText("about 9 tok/s", substring = true).assertIsDisplayed()
         rule.onAllNodesWithText("Download")[0].performClick()
-        assertEquals("Granite 4.0 H Micro", picked?.label)
+        assertEquals("Qwen3 1.7B", picked?.label)
     }
 
     @Test fun `a repository's files say what their labels mean, and the key opens`() {
@@ -133,9 +134,10 @@ class ReasoningUiTest {
                 })
             }
         }
-        rule.onNodeWithText("Start with Qwen3 4B Instruct 2507 · 2.5 GB").assertIsDisplayed()
+        rule.onNodeWithText("Start with Qwen3 1.7B · 1.1 GB").assertIsDisplayed()
+        rule.onNodeWithText("about 9 tok/s").assertIsDisplayed()
         rule.onNodeWithText("Download").performClick()
-        assertEquals("Qwen3 4B Instruct 2507", picked?.label)
+        assertEquals("Qwen3 1.7B", picked?.label)
         rule.onNodeWithText("More models").performClick()
         assertEquals(1, more)
     }
