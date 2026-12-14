@@ -19,6 +19,11 @@ data class AppSettings(
      * switch is off instead of leaving it looking like a choice. Cleared by the next save.
      */
     val gpuTurnedOff: Boolean = false,
+    /**
+     * Why this model's GPU run was not kept, when the app turned the GPU off because it measured it slower than the CPU
+     * ("The GPU wrote at 3.8 tok/s on this model; the CPU managed 4.9"). Empty for the other reasons.
+     */
+    val gpuTurnedOffNote: String = "",
     /** Replaces the built-in persona when not blank. */
     val systemPrompt: String = "",
     /** Whether new threads let a thinking model reason first. A thread can override it (see ThreadMeta.think). */

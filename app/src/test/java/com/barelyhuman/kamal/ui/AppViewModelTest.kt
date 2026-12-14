@@ -400,6 +400,60 @@ class AppViewModelTest {
         assertFalse(guard.wasInterrupted())
     }
 
+    @Test fun `a GPU that writes slower than the CPU is turned off by itself`() {
+        // What the phone's log showed: Qwen3 4B wrote 4.9 tok/s on the CPU and 3.8 on the Adreno 810.
+        var tps = 4.9
+        var onGpu = false
+        val timed = object : ModelClient {
+            override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, options: GenOptions, onReasoning: (String) -> Unit, onText: (String) -> Unit) =
+                ModelReply(Message.assistant("hi"), promptTokens = 400, completionTokens = 10, promptMs = 1_000, genMs = (10_000 / tps).toLong())
+        }
+        val d0 = deps(model = { timed }); install()
+        val d = AppDeps(
+            threads = d0.threads, settings = d0.settings, secrets = d0.secrets, store = d0.store, gpuGuard = d0.gpuGuard,
+            loadModel = d0.loadModel, log = com.barelyhuman.kamal.data.AppLog(File(tmp.root, "app.log")),
+        )
+        val v = vm(d)
+        v.newThread()
+        v.saveSettings(v.state.value.settings.copy(useGpu = false), "")
+        v.send("one") // the CPU baseline
+
+        // Now the same file on the GPU, slower: the app must notice and switch it off.
+        gpuLayersTaken = -1
+        tps = 3.8
+        v.saveSettings(v.state.value.settings.copy(useGpu = true), "")
+        v.send("two")
+
+        assertTrue("log: " + v.logText("h"), v.logText("h").contains("The GPU wrote at"))
+        assertFalse("the GPU is off now", v.state.value.settings.useGpu)
+        assertFalse(d.settings.load().useGpu)
+        assertTrue(v.state.value.settings.gpuTurnedOff)
+        val note = v.state.value.settings.gpuTurnedOffNote
+        assertTrue(note, note.contains("3.8 tok/s") && note.contains("4.9"))
+        val log = v.logText("h")
+        assertTrue(log, log.contains("The GPU wrote at 3.8 tok/s on this model; the CPU managed 4.9"))
+        v.send("three")
+        assertEquals("the next reply runs on the CPU", false, gpuRequests.last())
+    }
+
+    @Test fun `a GPU that writes faster than the CPU is kept`() {
+        var tps = 4.9
+        val timed = object : ModelClient {
+            override suspend fun chat(messages: List<Message>, tools: List<JsonObject>, options: GenOptions, onReasoning: (String) -> Unit, onText: (String) -> Unit) =
+                ModelReply(Message.assistant("hi"), promptTokens = 400, completionTokens = 10, promptMs = 1_000, genMs = (10_000 / tps).toLong())
+        }
+        val d = deps(model = { timed }); install()
+        val v = vm(d)
+        v.newThread()
+        v.saveSettings(v.state.value.settings.copy(useGpu = false), "")
+        v.send("one")
+        tps = 9.0 // a GPU that does help, as on a smaller model
+        v.saveSettings(v.state.value.settings.copy(useGpu = true), "")
+        v.send("two")
+        assertTrue(v.state.value.settings.useGpu)
+        assertFalse(v.state.value.settings.gpuTurnedOff)
+    }
+
     @Test fun `turning the GPU back on and saving clears the note about it`() {
         val d = deps(); install()
         guard.arm()

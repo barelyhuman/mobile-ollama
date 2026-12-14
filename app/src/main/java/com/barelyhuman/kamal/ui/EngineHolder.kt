@@ -57,6 +57,12 @@ class EngineHolder(
     /** True while a model is in memory (for tests and the log). */
     val isLoaded: Boolean get() = model != null
 
+    /** True when the model in memory has its layers on the GPU (false for the CPU, including Mamba models). */
+    val loadedOnGpu: Boolean get() = model != null && onGpu
+
+    /** The file name of the model in memory, for measuring and reporting its speed per model. */
+    val loadedModelName: String? get() = key?.path?.let { File(it).name }
+
     fun keyFor(file: File, settings: AppSettings) =
         EngineKey(file.path, file.length(), file.lastModified(), settings.numCtx, settings.threads, settings.useGpu)
 

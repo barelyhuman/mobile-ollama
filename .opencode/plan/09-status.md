@@ -112,3 +112,11 @@ Open: with the GPU switched back on, is `GPU, N layers` reported for a hybrid (G
 - Shown on suggested picks, installed models, repository files, and the "Start with …" banner.
 - `recommendedFor` now leads with Qwen3 1.7B (≈9 tok/s) on every tier from 5 GB up; the 4B stays in the list with its speed shown. 10 GB+ keeps Granite Tiny last.
 - Tests: app 135, engine 11, models 31, green.
+
+## bot.11: the GPU turns itself off when it measures slower
+
+- Log evidence (Qwen3 4B, 8192 ctx, Adreno 810): CPU 4.6–4.9 tok/s (2.4 GB × 4.9 ≈ 11.8 GB/s, the memory's ceiling), GPU 3.8–3.9 tok/s (≈ 9.1 GB/s) and prefill no better (23 vs 24 tok/s); load 8.7 s → 39.9 s. CPU_REPACK was in use on the CPU run, i.e. the CPU path is already the fast one.
+- `data/GpuSpeedStore.kt`: best tok/s per model and per device, in `gpu-speed.txt`.
+- `AppViewModel.noteSpeed`: on a GPU run, compare best GPU against best CPU for the same file; if the GPU is < 90 % of the CPU, log why, switch `useGpu` off, store `gpuTurnedOffNote` (shown under the GPU switch), unload.
+- Settings copy no longer promises the GPU is faster; says it can help with long prompts and that the app turns it off when it measures otherwise.
+- Tests: app 141, engine 11, models 31, green.

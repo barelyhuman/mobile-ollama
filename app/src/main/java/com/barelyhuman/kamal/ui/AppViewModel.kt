@@ -41,6 +41,7 @@ import com.barelyhuman.kamal.data.AppLog
 import com.barelyhuman.kamal.data.CpuInfo
 import com.barelyhuman.kamal.data.KeystoreSecretStore
 import com.barelyhuman.kamal.data.GpuGuard
+import com.barelyhuman.kamal.data.GpuSpeedStore
 import com.barelyhuman.kamal.data.KillSwitch
 import com.barelyhuman.kamal.data.LegacyMachines
 import com.barelyhuman.kamal.data.PrefsSettingsStore
@@ -96,6 +97,8 @@ class AppDeps(
     val loadModel: (file: File, settings: AppSettings, gpu: Boolean) -> LoadedModel,
     /** Remembers that the GPU is in use, so a crash or kill while it was can be noticed on the next start. */
     val gpuGuard: GpuGuard = GpuGuard(File.createTempFile("gpu", ".guard").also { it.delete() }),
+    /** How fast each model wrote on the CPU against the GPU, so the app can turn the GPU off when it is slower. */
+    val gpuSpeed: GpuSpeedStore = GpuSpeedStore(File.createTempFile("gpu-speed", ".txt").also { it.delete() }),
     /** The tools offered to the model for one thread. */
     val tools: (memory: Memory) -> List<Tool> = { memoryTools(it) },
     val totalRamBytes: () -> Long = { 0 },
@@ -127,6 +130,7 @@ class AppDeps(
                 secrets = secrets,
                 store = ModelStore(File(context.filesDir, "models")),
                 gpuGuard = GpuGuard(File(context.filesDir, "gpu-in-use")),
+                gpuSpeed = GpuSpeedStore(File(context.filesDir, "gpu-speed.txt")),
                 loadModel = { file, s, gpu ->
                     // First use loads the native libraries (and tells them where the per-CPU and GPU backends are installed,
                     // and where the GPU driver may keep its compiled kernels so they are not rebuilt on every load).
@@ -176,6 +180,10 @@ private const val PUBLISH_EVERY_MS = 50L
 private const val DEFAULT_TITLE = "New thread"
 /** Most tokens one model call may write; a longer reply is cut off and offers Continue. */
 private const val MAX_REPLY_TOKENS = 1024
+/** Fewest tokens a speed measurement needs: a three-token reply is all load time and noise. */
+private const val SPEED_SAMPLE_TOKENS = 8
+/** How much slower than the CPU the GPU must be before it is turned off, so one unlucky reply does not decide it. */
+private const val GPU_SLOWER = 0.9
 
 class AppViewModel(
     private val deps: AppDeps,
@@ -602,6 +610,7 @@ class AppViewModel(
                     val cached = e.cachedTokens?.let { ", $it cached" }.orEmpty()
                     log("reply", "read ${e.promptTokens ?: "?"} tokens in ${secs(e.promptMs)}, wrote $tokens in ${secs(genMs)} ($speed)$cached")
                     if (threadId == activeThread) updateChat { it.copy(speed = speed) }
+                    noteSpeed(tokens, genMs)
                 }
             }
             is AgentEvent.Finished -> {
@@ -667,13 +676,39 @@ class AppViewModel(
 
     override fun saveSettings(settings: AppSettings, hfToken: String) {
         // Saving is the person saying what they want: the GPU switch is no longer "turned off by the app".
-        val clean = settings.coerced().copy(gpuTurnedOff = false)
+        val clean = settings.coerced().copy(gpuTurnedOff = false, gpuTurnedOffNote = "")
         clean.validationError()?.let { msg -> _state.update { it.copy(settingsMessage = msg) }; return }
         deps.settings.save(clean)
         engine.unloadIfSettingsDiffer(clean)
         deps.secrets.put(HF_TOKEN_SECRET, hfToken.trim())
         _state.update { it.copy(settings = clean, hfToken = hfToken.trim(), screen = Screen.Threads, settingsMessage = null) }
     }
+
+    /**
+     * Remembers how fast this model wrote, and turns the GPU off by itself when a GPU run comes out slower than the CPU
+     * on the same file. On a phone the GPU reads the phone's memory, exactly as the CPU does (2.5 GB per token), so a
+     * big model writes no faster there and the extra copying makes it slower: Qwen3 4B measured 3.8 tok/s on an Adreno
+     * 810 against 4.9 on the CPU. One slow reply does not decide it: the best speed of each is what counts.
+     */
+    private fun noteSpeed(tokens: Int, genMs: Long) {
+        val name = engine.loadedModelName ?: return
+        if (tokens < SPEED_SAMPLE_TOKENS || genMs <= 0) return
+        val onGpu = engine.loadedOnGpu
+        deps.gpuSpeed.record(name, onGpu, tokens * 1000.0 / genMs)
+        // Best against best, so one slow reply (a hot phone, a background download) does not turn it off.
+        val cpu = deps.gpuSpeed.cpu(name) ?: return
+        val gpu = deps.gpuSpeed.gpu(name) ?: return
+        if (!onGpu || gpu >= cpu * GPU_SLOWER) return
+        val note = "The GPU wrote at ${speed(gpu)} tok/s on this model; the CPU managed ${speed(cpu)}. " +
+            "The GPU shares the phone's memory, so it is slower here: it was turned off."
+        log("model", note)
+        val next = _state.value.settings.copy(useGpu = false, gpuTurnedOff = true, gpuTurnedOffNote = note)
+        deps.settings.save(next)
+        engine.unloadIfSettingsDiffer(next)
+        _state.update { it.copy(settings = next) }
+    }
+
+    private fun speed(tps: Double) = "%.1f".format(java.util.Locale.US, tps)
 
     // --- models ---
 

@@ -61,12 +61,12 @@ fun SettingsScreen(state: UiState, actions: AppActions) {
                 Column(Modifier.weight(1f)) {
                     Text("Use the GPU", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "Much faster at reading long prompts on phones with a Snapdragon (Adreno) GPU. Models with Mamba layers (such as Granite 4.0 H) stay on the CPU, where they are faster. Turns itself off if it ever stops the app.",
+                        "Can speed up long prompts on phones with a Snapdragon (Adreno) GPU. It shares the phone's memory, so on big models writing is often slower with it on; the app turns it off by itself when it measures that. Models with Mamba layers (such as Granite 4.0 H) always stay on the CPU.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (!useGpu && s.gpuTurnedOff) {
                         Text(
-                            "The app was stopped while using the GPU, so it turned this off. Turn it on to try again.",
+                            s.gpuTurnedOffNote.ifBlank { "The app was stopped while using the GPU, so it turned this off. Turn it on to try again." },
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
